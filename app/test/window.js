@@ -36,7 +36,7 @@ async function fakeFetch(url, options) {
   }
   if (options.headers.Authorization !== `Bearer ghu_secret${fake.token}` || fake.refuse === 'refresh') return json({}, 401);
   if (fake.refuse === 'once') { fake.refuse = null; return json({}, 401); }
-  if (pathname === '/user') return json({ login: 'harel', name: 'Harel', avatar_url: '' });
+  if (pathname === '/user') return json({ login: 'avi-t', name: 'Avi', avatar_url: '' });
   if (pathname === '/user/installations') return json({ installations: [{ id: 7 }] });
   if (pathname === '/user/installations/7/repositories') return json({ repositories: fake.projects.map(full_name => ({ full_name })) });
   const review = pathname.match(/pulls\/(\d+)\/reviews$/);
@@ -45,7 +45,7 @@ async function fakeFetch(url, options) {
     return json(Array.from({ length: fake.count }, (_, i) => ({
       number: 200 - i, title: TITLES[i % 5], user: user('noa-k'), draft: false,
       created_at: new Date(Date.now() - i * 5 * 3600e3).toISOString(),
-      requested_reviewers: i % 5 === 0 ? [user('harel')] : i % 5 === 3 ? [user('maya-r')] : i % 5 === 4 ? [user('dan-l')] : [],
+      requested_reviewers: i % 5 === 0 ? [user('avi-t')] : i % 5 === 3 ? [user('maya-r')] : i % 5 === 4 ? [user('dan-l')] : [],
     })));
   }
   return json({}, 404);
@@ -162,7 +162,7 @@ async function main() {
     ['dan-l Waiting for fixes box first fixes', 'maya-r Waiting for review box second waiting']);
   // dan-l commented and was asked again
   assert.equal(await js('document.querySelector("#pull-196 .first").innerText.replace(/\\n/g, " ") + document.querySelector("#pull-196 .first").className'), 'dan-l Waiting for reviewbox first waiting');
-  assert.ok(await js('document.querySelector("#pull-200 .second").classList.contains("waiting")')); // harel, asked on GitHub
+  assert.ok(await js('document.querySelector("#pull-200 .second").classList.contains("waiting")')); // the person signed in, asked on GitHub
   await until('[...document.querySelectorAll("#rows .face")].every(img => img.naturalWidth > 0)', 'author pictures');
   await shot('4-board');
   step('approving signs in, and picking a project shows its pull requests');

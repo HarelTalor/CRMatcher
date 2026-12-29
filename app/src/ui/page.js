@@ -1,6 +1,5 @@
 'use strict';
 
-// The rows, reviewers and dark mode are the same code as in ../../../index.html.
 // Everything from GitHub comes through window.crmatcher (see ../preload.js).
 
 const github = window.crmatcher;

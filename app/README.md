@@ -1,6 +1,6 @@
 # CRMatcher for Windows
 
-The same board as `../index.html`, as an app with a **Sign in with GitHub** button and automatic updates.
+A board of open pull requests and their reviewers, with a **Sign in with GitHub** button and automatic updates.
 
 ## Set up the GitHub App (once)
 
@@ -67,5 +67,5 @@ Each command first copies this folder to `.crmatcher-build\app` in your user fol
 - `src/updates.js`: update checks
 - `src/zoom.js`: the zoom steps and the remembered zoom
 - `src/preload.js`: the only bridge between the page and the rest
-- `src/ui/`: the page. Its style and row code are copies from `../index.html`, so change both.
+- `src/ui/`: the page
 - `tools/work.mjs`: the commands above
