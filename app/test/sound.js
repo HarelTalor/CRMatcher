@@ -19,12 +19,14 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const shown = [], opened = [], covers = [];
 let pickedFile = null;
 
+const logged = [];
+
 async function main() {
   const win = await start({
     version: '1.2.3', appId: 'io.github.hareltalor.crmatcher.check', clientId: 'Iv1.test', appSlug: 'x', args: ['app', '--hidden'],
     fetch: async () => { throw new Error('No requests in this test'); }, safeStorage, openExternal: url => opened.push(url), copyText() {}, getUpdater: () => null,
     autostart: { has: () => true, set() {} }, showNotification: item => shown.push(item), pickSound: async () => pickedFile, isMuted: true,
-    surpriseTest: { show: cover => covers.push(cover), longest: 11 }, // Made, but not shown over someone's work
+    surpriseTest: { show: cover => covers.push(cover), longest: 11, log: text => logged.push(text) }, // Made, but not shown over someone's work
   });
   const js = code => win.webContents.executeJavaScript(code, true);
   await new Promise(resolve => win.webContents.once('did-finish-load', resolve));
@@ -148,6 +150,9 @@ async function main() {
   await tryMe(cover => cover.webContents.forcefullyCrashRenderer());
   await tryMe(cover => { inside(cover, 'for (;;);').catch(() => {}); }, { min: 7000, max: 12500 }); // The page hangs
   assert.equal(await js('document.title'), 'CRMatcher'); // The app itself still works
+  const reasons = logged.filter(text => text.startsWith('try me: closed')).map(text => text.split(' s, ')[1]);
+  assert.deepEqual(reasons.slice(0, 6), ['time, without the video', 'time, with the video', 'Esc', 'click', 'opened the video', 'crashed']);
+  assert.ok(['not responding', 'too long'].includes(reasons[6]), reasons[6]);
   assert.equal(shown.length, 2);
   win.hide();
   console.log(`ok  Try me closes in every way, runs once at a time, and opens only the video (${screen.getAllDisplays().length} screen, ${screen.getPrimaryDisplay().scaleFactor * 100}%${process.argv.includes('--calm') ? ', less motion' : ''})`);

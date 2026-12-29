@@ -34,17 +34,19 @@ The project began as a Next.js app (still on `origin/test`), then became an offl
 
 **Roles.** `getProjects()` in `src/github.js` gives each project with the person's GitHub role. Admin is team leader, everyone else is developer. `src/following.js` turns that into the followed projects and saves only what the person changed, so a new role counts at once.
 
-**Notifications.** `src/watch.js` checks the followed projects every 2 minutes and compares them with `news.json`. The same check reads the team file of the project on the board and sends it to the page. The first look at a project, or at a new "everything" choice, only remembers. News is saved before it is shown, so nothing shows twice. `src/news.js` makes the texts. ETags are kept in memory only. Titles are never saved.
+**Notifications.** `src/watch.js` checks the followed projects every 30 seconds (slower with more than 5, or when GitHub's hourly limit runs low) and compares them with `news.json`. The team file of the project on the board is read every 2 minutes and sent to the page. The first look at a project, or at a new "everything" choice, only remembers. Who was asked, took or released a review comes from GitHub's event list, once per event ID: `base` and `seen` of each pull request say which are old, and recent pull requests are looked at again because events can come late. News counts as seen only when Windows took it. Refused news waits in `pending`, in memory only, while the file keeps the older state (`settled`) and the keys of what was shown (`delivered`). `src/toasts.js` waits a moment after Electron's `show`, because a refusal can come after it. `src/news.js` makes the texts. ETags are kept in memory only. Titles are never saved.
+
+**Status and log.** `getStatus()` in `src/watch.js` feeds the "Last check" line under Notifications, and the test button there uses the same `notify()` as real news. `src/log.js` keeps the last 300 lines in `log.txt`: fixed words, numbers and codes only, never a name, title or token. It is deleted on sign-out. Every read has a time limit (`request()` in `src/github.js`), because one request without an answer would stop the checks for good.
 
 **Sounds.** Windows plays the default sound. `src/sounds.js` plays the funny ones and a person's own one in a hidden window with `src/ui/player.html`, which has its own policy, and the notification is silent then. `tools/sounds.mjs` makes the files in `src/ui/sounds/`, except the DJ air horn (CC0, see `app/README.md`). The repository is public: add only sounds that are free to share, and never known songs. "Try me" (`src/surprise.js`) covers the screen after Play, never for a real notification, in a window with its own session that always closes from the main process. It plays the video in YouTube's own player: nothing of the song goes into the repository, and nothing may cover the player. Someone's own file is only read by the main process, which keeps the first 5 seconds as `my-sound.wav`. Tests pass `isMuted`.
 
-**Releases.** A person who submits a review also leaves GitHub's list of asked people. `src/watch.js` calls it a release only with a `review_request_removed` event, or when GitHub refuses the events and there is no new review. `format` in `news.json` goes up when it starts to remember something new, so old things are not shown as news.
+**Releases.** A person who submits a review also leaves GitHub's list of asked people. `src/watch.js` calls it a release only with a `review_request_removed` event that does not belong to a review the same person just submitted, or when GitHub refuses the events and there is no new review. `format` in `news.json` goes up when it starts to remember something new, so old things are not shown as news.
 
 **Near the clock.** With notifications on, `src/background.js` hides the window instead of closing it and installs a waiting update after a minute hidden. `--hidden` starts without a window. The app ID for Windows is `appId` in `package.json`, next to the same value under `build`.
 
 **Updates and installer.** `src/updates.js` checks at the start, every 30 minutes and on request. Only a requested check reports a failure. `resources/installer.nsh` adds our pages to electron-builder's setup window. Test it only with a separate app ID and name, never over someone's installed CRMatcher.
 
-**Storage.** In the app's data folder: `sign-in.bin` (encrypted tokens), `zoom.json`, `settings.json`, `news.json` while notifications are on, and `my-sound.wav` for someone's own sound. In `localStorage`: `crmatcher_project_v1`, `crmatcher_taken_v1`, and `crmatcher_theme_v1` only while the chosen mode differs from the computer's.
+**Storage.** In the app's data folder: `sign-in.bin` (encrypted tokens), `zoom.json`, `settings.json`, `news.json` while notifications are on, `log.txt`, and `my-sound.wav` for someone's own sound. In `localStorage`: `crmatcher_project_v1`, `crmatcher_taken_v1`, and `crmatcher_theme_v1` only while the chosen mode differs from the computer's.
 
 ## Rules
 
@@ -54,7 +56,7 @@ The project began as a Next.js app (still on `origin/test`), then became an offl
 - GitHub's raw answers must not reach the disk, so requests use `cache: 'no-store'`.
 - If what the app reads changes, change the box on the sign-in screen and `README.md` too.
 - Titles and names are written by other people. Build elements with `el()`, which uses text nodes; do not use `innerHTML`.
-- The Content-Security-Policy in `src/app.js` lists the only hosts the page may contact. Links open only github.com, YouTube's and Google's terms, and `src/surprise.js` one video. Only the surprise window contacts YouTube.
+- The Content-Security-Policy in `src/app.js` lists the only hosts the page may contact. Links open only github.com, YouTube's and Google's terms, and `src/surprise.js` one video. A button opens Windows' notification settings. Only the surprise window contacts YouTube.
 
 ## Styling
 

@@ -2,6 +2,7 @@
 
 const { app, clipboard, dialog, net, Notification, safeStorage, shell } = require('electron');
 const { start } = require('./app');
+const { createToasts } = require('./toasts');
 const config = require('./config');
 const { appId } = require('../package.json');
 
@@ -15,21 +16,7 @@ const autostart = {
   },
 };
 
-const shown = new Set(); // Keeps notifications alive, so a click on one still works
-function showNotification({ title, body, silent, onClick }) {
-  if (!Notification.isSupported()) return;
-  const item = new Notification({ title, body, silent });
-  shown.add(item);
-  if (shown.size > 50) shown.delete(shown.values().next().value);
-  item.on('click', () => { shown.delete(item); onClick(); });
-  item.show();
-}
-
-// Titles should not stay in Windows after signing out
-function clearNotifications() {
-  for (const item of shown) item.close();
-  shown.clear();
-}
+const { showNotification, clearNotifications } = createToasts(Notification);
 
 start({
   version: app.getVersion(),

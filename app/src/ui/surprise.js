@@ -24,7 +24,13 @@ const make = (name, attributes) => {
   return element;
 };
 
-document.addEventListener('click', event => { if (!event.target.closest('#video')) close(); });
+// The title tells src/surprise.js why, for the log
+function leave(reason) {
+  document.title = reason;
+  close();
+}
+
+document.addEventListener('click', event => { if (!event.target.closest('#video')) leave('click'); });
 
 function drawShapes() {
   for (let i = 0; i < COUNT; i++) {
@@ -53,7 +59,7 @@ function drawShapes() {
 const started = performance.now();
 let isPlaying = false;
 let end = null;
-const endAfter = wait => { clearTimeout(end); end = setTimeout(() => close(), wait); };
+const endAfter = wait => { clearTimeout(end); end = setTimeout(() => leave(isPlaying ? 'time, with the video' : 'time, without the video'), wait); };
 
 drawShapes();
 new Audio('sounds/dj-air-horn.wav').play().catch(() => {});

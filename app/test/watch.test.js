@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createGitHub } = require('../src/github');
 const { createWatch, createMemory } = require('../src/watch');
-const { toNotifications, clean } = require('../src/news');
+const { toNotifications, toRefusal, clean } = require('../src/news');
 const { createFollowing } = require('../src/following');
 const { createSettings } = require('../src/settings');
 
@@ -24,8 +24,8 @@ function setup({ follow = [{ project: 'team/app', everything: false }], pulls = 
   const answer = (body, options, status = 200, headers = {}) => {
     const text = JSON.stringify(body);
     const etag = `W/"${require('node:crypto').createHash('sha1').update(text).digest('hex')}"`;
-    if (options.headers['If-None-Match'] === etag) return new Response(null, { status: 304, headers: { etag } });
-    return new Response(text, { status, headers: { etag, ...headers } });
+    if (options.headers['If-None-Match'] === etag) return new Response(null, { status: 304, headers: { etag, ...t.budget?.() } });
+    return new Response(text, { status, headers: { etag, ...headers, ...t.budget?.() } });
   };
   const toItem = pull => ({
     number: pull.number, title: pull.title, user: user(pull.author), draft: pull.draft, state: pull.state, merged_at: pull.merged || null,
@@ -36,6 +36,7 @@ function setup({ follow = [{ project: 'team/app', everything: false }], pulls = 
     assert.equal(options.method, 'GET');
     const failure = t.fail?.(pathname);
     if (failure === 'offline') throw new Error('offline');
+    if (failure === 'silence') return new Promise(() => {}); // A connection that was lost without a word
     if (failure) { t.calls.push([pathname, failure.status]); return failure; }
     const page = list => list.slice(((searchParams.get('page') || 1) - 1) * searchParams.get('per_page'), (searchParams.get('page') || 1) * searchParams.get('per_page'));
     let result;
@@ -62,35 +63,42 @@ function setup({ follow = [{ project: 'team/app', everything: false }], pulls = 
   };
   t.touch = pull => { pull.updated = iso(); };
   t.review = (pull, login, state, touch = true) => {
-    pull.reviews.push({ id: ++t.id, user: user(login), state });
+    pull.reviews.push({ id: ++t.id, user: user(login), state, submitted_at: iso() });
     pull.requested = pull.requested.filter(name => name !== login);
     if (touch) t.touch(pull);
   };
   t.ask = (pull, actor, login) => {
     pull.requested.push(login);
-    pull.events.push({ event: 'review_requested', actor: user(actor), requested_reviewer: user(login), created_at: iso() });
+    pull.events.push({ id: ++t.id, event: 'review_requested', actor: user(actor), requested_reviewer: user(login), created_at: iso() });
     t.touch(pull);
   };
   t.unask = (pull, actor, login) => {
     pull.requested = pull.requested.filter(name => name !== login);
-    pull.events.push({ event: 'review_request_removed', actor: actor && user(actor), requested_reviewer: user(login), created_at: iso() });
+    pull.events.push({ id: ++t.id, event: 'review_request_removed', actor: actor && user(actor), requested_reviewer: user(login), created_at: iso() });
     t.touch(pull);
   };
   t.close = (pull, actor, merged) => {
     pull.state = 'closed';
     pull.closed = iso();
-    if (merged) { pull.merged = iso(); pull.events.push({ event: 'merged', actor: user(actor), created_at: iso() }); }
-    pull.events.push({ event: 'closed', actor: user(actor), created_at: iso() });
+    if (merged) { pull.merged = iso(); pull.events.push({ id: ++t.id, event: 'merged', actor: user(actor), created_at: iso() }); }
+    pull.events.push({ id: ++t.id, event: 'closed', actor: user(actor), created_at: iso() });
     t.touch(pull);
   };
 
   const create = () => {
     t.checkTeam ||= async () => { t.teamChecks = (t.teamChecks || 0) + 1; };
-    t.github = createGitHub({ clientId: 'x', fetch, now: () => t.time, store: { load: () => ({ accessToken: 'ghu_1' }), save() {}, clear() {} }, onSignedOut: () => t.watch.forget() });
+    t.github = createGitHub({ clientId: 'x', fetch, patience: 50, now: () => t.time, store: { load: () => ({ accessToken: 'ghu_1' }), save() {}, clear() {} }, onSignedOut: () => t.watch.forget() });
     t.watch = createWatch({
       github: t.github, memory: createMemory(t.file), getFollowed: async () => t.follow, now: () => t.time,
       checkTeam: () => t.checkTeam(),
-      notify: news => t.shown.push({ ...news, texts: toNotifications(news).map(item => item.title) }),
+      notify: async news => {
+        const texts = toNotifications(news).map(item => item.title);
+        const answers = texts.map(text => !t.refuse?.(text));
+        t.shown.push({ ...news, texts: texts.filter((text, i) => answers[i]) });
+        await t.whileShowing?.();
+        return answers;
+      },
+      onStatus: status => { t.status = status; }, log: text => (t.log ||= []).push(text),
       setTimer: (action, wait) => { t.wait = wait; return {}; }, clearTimer: () => {},
     });
     t.watch.start();
@@ -116,6 +124,7 @@ test('the first check remembers everything and shows nothing', async () => {
   t.review(t.open(1, 'me', { requested: ['dan'] }), 'maya', 'APPROVED');
   t.open(2, 'noa', { requested: ['me'] });
   t.close(t.open(3, 'noa'), 'noa', true);
+  t.time += 40 * MINUTE;
   assert.deepEqual(await t.after(0), []);
   assert.deepEqual(await t.after(), []);
   assert.deepEqual(t.calls.map(call => call[1]), [304]); // Nothing changed: one request that does not count
@@ -302,7 +311,7 @@ test('being offline shows nothing, loses nothing, and one lost request does not 
   t.review(mine, 'dan', 'APPROVED');
   t.fail = () => 'offline';
   assert.deepEqual(await t.after(), []);
-  assert.equal(t.wait, 2 * MINUTE);
+  assert.equal(t.wait, MINUTE / 2);
   // The list arrives, but reading the reviews fails
   t.fail = pathname => pathname.endsWith('/reviews') && 'offline';
   const first = await t.after();
@@ -330,7 +339,7 @@ test('it waits as long as GitHub asks, and longer each time when GitHub does not
   t.fail = null;
   t.open(1, 'noa');
   assert.equal((await t.after(61)).length, 1);
-  assert.equal(t.wait, 2 * MINUTE);
+  assert.equal(t.wait, MINUTE / 2);
 });
 
 test('a project that cannot be read does not stop the others, and is not asked all the time', async () => {
@@ -352,7 +361,7 @@ test('the levels of the team are checked too, and a problem there does not distu
   t.checkTeam = async () => { throw new Error('offline'); };
   t.open(1, 'noa');
   assert.equal((await t.after()).length, 1);
-  assert.equal(t.wait, 2 * MINUTE);
+  assert.equal(t.wait, MINUTE / 2);
   t.checkTeam = async () => { throw Object.assign(new Error('slow'), { limited: true, retryAt: t.time + 20 * MINUTE }); };
   t.open(2, 'noa');
   assert.equal((await t.after()).length, 1);
@@ -596,15 +605,26 @@ test('the author hears who took or was asked for the review', async () => {
   }
 });
 
-test('others do not hear who took a review, and taking and releasing between two checks shows nothing', async () => {
+test('others do not hear who took a review, and the author hears about a quick take and release', async () => {
   const t = setup();
   const mine = t.open(1, 'me');
   const other = t.open(2, 'noa');
   await t.after(0);
   t.ask(other, 'dan', 'dan');
   t.ask(mine, 'dan', 'dan');
-  mine.requested = [];
-  assert.deepEqual(await t.after(), []);
+  t.time += 1000;
+  t.unask(mine, 'dan', 'dan');
+  const both = ['dan took the review of your pull request', 'dan released the review of your pull request'];
+  assert.deepEqual(await t.after(0.5), both);
+  assert.deepEqual(await t.after(40), []);
+  // Again, for the same person: new events are new news
+  t.ask(mine, 'dan', 'dan');
+  t.time += 1000;
+  t.unask(mine, 'dan', 'dan');
+  t.restart();
+  assert.deepEqual(await t.after(0.5), both);
+  t.restart();
+  assert.deepEqual(await t.after(0.5), []);
 });
 
 test('without a name from GitHub the text about a new reviewer is still true', async () => {
@@ -676,7 +696,7 @@ test('submitting a review, merging or closing is not a release', async () => {
     await t.after(0);
     t.eventsAllowed = allowed;
     t.review(one, 'dan', 'COMMENTED');
-    one.events.push({ event: 'review_request_removed', actor: { login: 'dan' }, requested_reviewer: { login: 'dan' }, created_at: one.updated }); // Even if GitHub writes this too
+    one.events.push({ id: 5, event: 'review_request_removed', actor: { login: 'dan' }, requested_reviewer: { login: 'dan' }, created_at: one.updated }); // Even if GitHub writes this too
     two.requested = [];
     t.close(two, 'me', true);
     three.requested = [];
@@ -705,7 +725,7 @@ test('a release without a name, and one that GitHub lists late', async () => {
   mine.updated = updated;
   assert.deepEqual(await t.after(), ['maya released the review of your pull request']);
   assert.deepEqual(await t.after(), []);
-  assert.deepEqual(t.calls.map(call => call[1]), [304]);
+  assert.ok(t.calls.every(call => call[1] === 304));
 });
 
 test('a late review is not a release, and a review nobody explains is forgotten', async () => {
@@ -719,7 +739,7 @@ test('a late review is not a release, and a review nobody explains is forgotten'
   assert.deepEqual(await t.after(), ['dan approved your pull request']);
   for (let i = 0; i < 6; i++) assert.deepEqual(await t.after(), []);
   await t.after();
-  assert.deepEqual(t.calls.map(call => call[1]), [304]);
+  assert.ok(t.calls.every(call => call[1] === 304));
 });
 
 test('releasing your own review in the app is not news', async () => {
@@ -782,4 +802,417 @@ test('without the events, a review that GitHub lists early is not a release', as
   mine.requested = [];
   t.touch(mine);
   assert.deepEqual(await t.after(), []);
+});
+
+// ---------- Since 1.0.7 ----------
+
+const took = name => `${name} took the review of your pull request`;
+const released = name => `${name} released the review of your pull request`;
+
+test('events that GitHub lists late are still news, once', async () => {
+  for (const minutes of [3, 12, 25]) {
+    const t = setup();
+    const mine = t.open(1, 'me');
+    await t.after(0);
+    t.ask(mine, 'dan', 'dan');
+    t.time += 1000;
+    t.unask(mine, 'dan', 'dan');
+    const late = mine.events.splice(0);
+    for (let i = 0; i < minutes; i++) assert.deepEqual(await t.after(1), []);
+    mine.events.push(...late);
+    const texts = [];
+    for (let i = 0; i < 40; i++) texts.push(...await t.after(1));
+    assert.deepEqual(texts, [took('dan'), released('dan')], `${minutes} minutes`);
+  }
+});
+
+test('a reviewer without an event is said once, also when the event comes later', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  const late = mine.events.splice(0);
+  const texts = [];
+  for (let i = 0; i < 14; i++) texts.push(...await t.after(1));
+  mine.events.push(...late);
+  for (let i = 0; i < 40; i++) texts.push(...await t.after(1));
+  assert.deepEqual(texts, ['dan is now a reviewer on your pull request']);
+  t.unask(mine, 'dan', 'dan');
+  assert.deepEqual(await t.after(0.5), [released('dan')]);
+});
+
+test('when the events were refused for a while, they are not told again later', async () => {
+  for (const status of [403, 404]) {
+    const t = setup();
+    const mine = t.open(1, 'me');
+    await t.after(0);
+    t.fail = path => path.endsWith('/events') && new Response('{}', { status });
+    t.ask(mine, 'dan', 'dan');
+    assert.deepEqual(await t.after(0.5), ['dan is now a reviewer on your pull request']);
+    t.fail = null;
+    assert.deepEqual(await t.after(5), []);
+    t.unask(mine, 'dan', 'dan');
+    assert.deepEqual(await t.after(0.5), [released('dan')]);
+    assert.deepEqual(await t.after(40), []);
+  }
+});
+
+test('events on a later page are read', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  for (let i = 0; i < 230; i++) mine.events.push({ id: 1000 + i, event: 'labeled', actor: { login: 'dan' }, created_at: mine.created });
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  t.time += 1000;
+  t.unask(mine, 'dan', 'dan');
+  assert.deepEqual(await t.after(0.5), [took('dan'), released('dan')]);
+  assert.equal(t.calls.filter(call => call[0].endsWith('/events')).length, 4); // The first page, then all of them
+});
+
+test('a team leader hears about quick changes too, but nobody hears about their own', async () => {
+  const t = setup({ follow: [{ project: 'team/app', everything: true }, { project: 'team/web', everything: false }] });
+  const other = t.open(1, 'noa');
+  const mine = t.open(2, 'me', { project: 'team/web' });
+  const theirs = t.open(3, 'noa', { project: 'team/web' });
+  await t.after(0);
+  for (const pull of [other, theirs]) { t.ask(pull, 'dan', 'dan'); t.unask(pull, 'dan', 'dan'); }
+  for (const pull of [other, mine]) { t.ask(pull, 'me', 'maya'); t.unask(pull, 'me', 'maya'); t.ask(pull, 'me', 'me'); t.unask(pull, 'me', 'me'); }
+  assert.deepEqual(await t.after(0.5), ["dan took the review of noa's pull request", "dan released the review of noa's pull request"]);
+  t.ask(mine, 'dan', 'dan');
+  assert.deepEqual(await t.after(0.5), [took('dan')]);
+  assert.deepEqual(await t.after(40), []);
+});
+
+test('more than three changes become one summary', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  for (const name of ['dan', 'maya']) { t.ask(mine, name, name); t.unask(mine, name, name); }
+  assert.deepEqual(await t.after(0.5), ['4 updates on GitHub']);
+  assert.deepEqual(await t.after(0.5), []);
+});
+
+test('someone who takes a new pull request right after it was opened is news, being asked by its author is not', async () => {
+  const t = setup({ follow: all });
+  await t.after(0);
+  const pull = t.open(1, 'noa');
+  t.ask(pull, 'noa', 'maya');
+  t.time += 1000;
+  t.ask(pull, 'dan', 'dan');
+  assert.deepEqual(await t.after(0.5), ['noa opened a pull request', "dan took the review of noa's pull request"]);
+  assert.deepEqual(await t.after(40), []);
+});
+
+test('after updating from 1.0.6 old changes are quiet, and later ones are not', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  t.ask(mine, 'dan', 'dan');
+  t.time += 1000;
+  t.unask(mine, 'dan', 'dan');
+  t.time += 1000;
+  t.ask(mine, 'dan', 'dan');
+  await t.after(0);
+  t.watch.stop();
+  const old = JSON.parse(fs.readFileSync(t.file, 'utf8')); // As 1.0.6 wrote it
+  const look = old.projects['team/app'];
+  look.format = 2;
+  look.pulls[1] = { updated: mine.updated, open: true, asked: ['dan'], reviews: [], askedAt: mine.updated };
+  fs.writeFileSync(t.file, JSON.stringify(old));
+  t.time += MINUTE;
+  t.ask(mine, 'maya', 'maya');
+  t.time += 1000;
+  t.unask(mine, 'maya', 'maya');
+  t.restart();
+  assert.deepEqual(await t.after(0.5), [took('maya'), released('maya')]);
+  t.restart();
+  assert.deepEqual(await t.after(40), []);
+});
+
+test('what Windows refuses is news again until it is shown, and what it took is not repeated', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.review(mine, 'maya', 'APPROVED');
+  t.time += 1000;
+  t.ask(mine, 'dan', 'dan');
+  t.refuse = text => /dan/.test(text);
+  assert.deepEqual(await t.after(0.5), ['maya approved your pull request']);
+  assert.deepEqual(await t.after(0.5), []);
+  t.refuse = null;
+  assert.deepEqual(await t.after(0.5), [took('dan')]);
+  assert.deepEqual(await t.after(40), []);
+  // Also after a restart while everything is refused
+  t.unask(mine, 'dan', 'dan');
+  t.refuse = () => true;
+  assert.deepEqual(await t.after(0.5), []);
+  t.refuse = null;
+  t.restart();
+  assert.deepEqual(await t.after(0.5), [released('dan')]);
+});
+
+test('closing the app while Windows shows the news does not repeat it, signing out then leaves nothing', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  t.whileShowing = () => { t.watch.quitting(); t.watch.stop(); };
+  assert.deepEqual(await t.after(0.5), [took('dan')]);
+  t.whileShowing = null;
+  t.restart();
+  assert.deepEqual(await t.after(0.5), []);
+  t.unask(mine, 'dan', 'dan');
+  t.whileShowing = () => t.watch.forget();
+  await t.after(0.5);
+  assert.equal(fs.existsSync(t.file), false);
+});
+
+test('it checks every 30 seconds, less often with many projects or when the hourly limit runs low', async () => {
+  const names = Array.from({ length: 10 }, (_, i) => ({ project: `team/p${i}`, everything: false }));
+  const t = setup({ follow: names.slice(0, 5) });
+  await t.after(0);
+  assert.equal(t.wait, MINUTE / 2);
+  t.follow = names;
+  await t.after();
+  assert.equal(t.wait, MINUTE);
+  t.follow = names.slice(0, 1);
+  for (const [left, wait] of [[4000, MINUTE / 2], [1000, 5 * MINUTE], [100, 20 * MINUTE]]) {
+    t.budget = () => ({ 'x-ratelimit-resource': 'core', 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': String(left), 'x-ratelimit-reset': String(Math.floor(t.time / 1000) + 20 * 60) });
+    await t.after(61);
+    assert.ok(Math.abs(t.wait - wait) < 3000, `${left}: ${t.wait}`);
+  }
+  assert.equal(t.status.problem, 'low');
+});
+
+test('the status says in one word what is wrong, and the log has no names', async () => {
+  const t = setup();
+  await t.after(0);
+  assert.deepEqual([t.status.problem, t.status.at], [null, t.time - 1000]);
+  t.fail = () => 'offline';
+  await t.after();
+  await t.after();
+  assert.equal(t.status.problem, 'offline');
+  t.fail = path => path.includes('/pulls') && new Response('{"message":"team/app is secret"}', { status: 404 });
+  await t.after();
+  assert.deepEqual([t.status.problem, t.status.projects], ['refused', ['team/app']]);
+  t.fail = path => path.includes('/pulls') && new Response('{}', { status: 502 });
+  await t.after(31);
+  assert.deepEqual([t.status.problem, t.status.detail], ['github', 502]);
+  t.fail = () => new Response('{}', { status: 403, headers: { 'retry-after': '600' } });
+  await t.after();
+  assert.deepEqual([t.status.problem, t.status.until > t.time], ['wait', true]);
+  t.fail = null;
+  t.follow = [];
+  await t.after(11);
+  assert.equal(t.status.problem, 'no-project');
+  t.follow = [{ project: 'team/app', everything: false }];
+  await t.after();
+  assert.equal(t.status.problem, null);
+  assert.deepEqual(t.log, ['check: working, projects: 1', 'check: offline', 'check: refused', 'check: github 502', 'check: wait', 'check: no-project', 'check: working, projects: 1']);
+});
+
+// These four failed in 1.0.6: someone takes the review and keeps it, and the author hears nothing
+test('one request without an answer does not stop the checks', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  t.fail = path => path.endsWith('/pulls') && 'silence';
+  const check = t.after(0.5);
+  assert.equal(await Promise.race([check.then(() => 'ended'), new Promise(resolve => setTimeout(resolve, 2000, 'stuck'))]), 'ended');
+  assert.equal(t.status.problem, 'offline');
+  t.fail = null;
+  assert.deepEqual(await t.after(0.5), [took('dan')]);
+});
+
+test('Electron says "show" before Windows refuses, and that is still a refusal', async () => {
+  const { createToasts } = require('../src/toasts');
+  const { EventEmitter } = require('node:events');
+  const make = (...steps) => createToasts(class extends EventEmitter {
+    static isSupported() { return true; }
+    show() { for (const [wait, name, text] of steps) setTimeout(() => this.emit(name, {}, text), wait); }
+  }, { grace: 60, noAnswer: 150 }).showNotification({ title: 'x', body: '' });
+  assert.equal(await make([0, 'show']), null);
+  assert.equal(await make(), null);
+  const text = 'Settings prevent the notification from being delivered. (-2143420143)';
+  assert.equal(await make([0, 'show'], [20, 'failed', text]), text);
+  assert.equal(await make([5, 'failed', 'no']), 'no');
+  assert.deepEqual([text, 'x (-2143420140)', 'WinAPI: Show failed, ERROR y (-2147024891)', 'no'].map(toRefusal), ['off', 'off', '-2147024891', 'unknown']);
+});
+
+test('one 404 does not silence a project for half an hour', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  t.fail = path => path.endsWith('/pulls') && new Response('{}', { status: 404 });
+  await t.after(0.5);
+  t.fail = null;
+  assert.deepEqual(await t.after(5), [took('dan')]);
+});
+
+test('a review taken just before the pull request was merged is still news', async () => {
+  for (const merged of [true, false]) {
+    const t = setup();
+    const mine = t.open(1, 'me');
+    t.ask(mine, 'maya', 'maya');
+    await t.after(0);
+    t.ask(mine, 'dan', 'dan');
+    t.time += 1000;
+    t.close(mine, 'me', merged);
+    assert.deepEqual(await t.after(0.5), [took('dan')]);
+    assert.deepEqual(await t.after(40), []);
+  }
+});
+
+test('a partial refusal and a restart repeat nothing, and lose nothing', async () => {
+  const t = setup({ follow: [{ project: 'team/app', everything: false }, { project: 'team/web', everything: false }] });
+  const mine = t.open(1, 'me');
+  const web = t.open(2, 'me', { project: 'team/web' });
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  t.ask(web, 'maya', 'maya');
+  t.refuse = text => /dan/.test(text);
+  assert.deepEqual(await t.after(0.5), [took('maya')]);
+  t.restart();
+  t.fail = () => 'offline';
+  assert.deepEqual(await t.after(0.5), []);
+  t.restart();
+  t.fail = null;
+  t.refuse = null;
+  assert.deepEqual(await t.after(0.5), [took('dan')]);
+  t.restart();
+  assert.deepEqual(await t.after(0.5), []);
+  assert.equal(JSON.parse(fs.readFileSync(t.file, 'utf8')).delivered, undefined);
+});
+
+test('while Windows refuses, GitHub is not asked for more than before, and no title is saved', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  t.refuse = () => true;
+  await t.after(0.5);
+  for (let i = 0; i < 20; i++) {
+    await t.after(2);
+    assert.ok(t.calls.every(call => call[1] === 304) || t.calls.length < 5, JSON.stringify(t.calls));
+  }
+  assert.ok(!/Title/.test(fs.readFileSync(t.file, 'utf8')));
+  assert.equal(t.log.filter(line => line.startsWith('news:')).length, 1); // Not a line for every try
+  t.refuse = null;
+  assert.deepEqual(await t.after(0.5), [took('dan')]);
+  assert.deepEqual(await t.after(0.5), []);
+});
+
+test('closing the app while Windows refuses again and again loses nothing', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  t.refuse = () => true;
+  await t.after(0.5);
+  t.whileShowing = () => { t.watch.quitting(); t.watch.stop(); };
+  await t.after(0.5);
+  t.whileShowing = t.refuse = null;
+  t.restart();
+  assert.deepEqual(await t.after(0.5), [took('dan')]);
+});
+
+test('taking your own review in the app stays quiet while Windows is still showing other news', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  const other = t.open(2, 'noa');
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  t.whileShowing = () => { t.ask(other, 'me', 'me'); t.watch.tookReview('team/app', 2); };
+  assert.deepEqual(await t.after(0.5), [took('dan')]);
+  t.whileShowing = null;
+  assert.deepEqual(await t.after(0.5), []);
+});
+
+test('the log says why something stays quiet', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.ask(mine, 'me', 'dan');
+  await t.after(0.5);
+  t.eventsAllowed = false;
+  t.ask(mine, 'maya', 'maya');
+  await t.after(0.5);
+  assert.deepEqual(t.log, ['check: working, projects: 1', 'quiet: done by this account', 'events: refused 403', 'news: 1 found, 1 taken by Windows']);
+});
+
+// ---------- Found in the review of 1.0.7 ----------
+
+test('being asked between the list and the events of one check is not lost', async () => {
+  for (const actor of ['noa', 'dan']) {
+    const t = setup({ follow: all });
+    await t.after(0);
+    const pull = t.open(1, 'noa');
+    let isDone = false;
+    t.fail = path => { if (path.endsWith('/events') && !isDone) { isDone = true; t.time += 1000; t.ask(pull, actor, 'me'); } };
+    const texts = await t.after(0.5);
+    for (let i = 0; i < 20; i++) texts.push(...await t.after(1));
+    assert.equal(texts[0], 'noa opened a pull request');
+    assert.equal(texts.length, 2, JSON.stringify(texts));
+    assert.match(texts[1], new RegExp(`^${actor} asked you to review`));
+  }
+});
+
+test('an older list of events from GitHub does not repeat news', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  assert.deepEqual(await t.after(0.5), [took('dan')]);
+  const events = mine.events.splice(0);
+  assert.deepEqual(await t.after(3), []);
+  mine.events.push(...events);
+  for (let i = 0; i < 15; i++) assert.deepEqual(await t.after(3), []);
+});
+
+test('late events survive a change of "everything", a merge, and one refusal', async () => {
+  const later = async (t, mine, late) => { mine.events.push(...late); const texts = []; for (let i = 0; i < 25; i++) texts.push(...await t.after(2)); return texts; };
+  for (const everything of [true, false]) {
+    const t = setup({ follow: [{ project: 'team/app', everything: !everything }] });
+    const mine = t.open(1, 'me');
+    await t.after(0);
+    t.ask(mine, 'dan', 'dan');
+    const late = mine.events.splice(0);
+    await t.after(0.5);
+    t.follow = [{ project: 'team/app', everything }];
+    await t.after(0.5);
+    assert.deepEqual(await later(t, mine, late), [took('dan')]);
+  }
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  const late = mine.events.splice(0);
+  t.time += 1000;
+  t.close(mine, 'me', true);
+  assert.deepEqual(await t.after(0.5), []);
+  assert.deepEqual(await later(t, mine, late), [took('dan')]);
+
+  const other = setup();
+  const pull = other.open(1, 'me');
+  await other.after(0);
+  other.ask(pull, 'dan', 'dan');
+  other.time += 1000;
+  other.unask(pull, 'dan', 'dan');
+  other.fail = path => path.endsWith('/events') && new Response('{}', { status: 404 });
+  assert.deepEqual(await other.after(0.5), []);
+  other.fail = null;
+  assert.deepEqual(await later(other, pull, []), [took('dan'), released('dan')]);
+});
+
+test('the log is short and can be deleted', () => {
+  const { createLog } = require('../src/log');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'crm-log-')), 'log.txt');
+  const log = createLog(file, { max: 3, now: () => 0 });
+  for (const text of ['one', 'two', 'three\nlines', 'four']) log.write(text);
+  assert.deepEqual(fs.readFileSync(file, 'utf8').trim().split('\n'), ['two', 'three lines', 'four'].map(text => `1970-01-01T00:00:00.000Z ${text}`));
+  createLog(file, { max: 3 }).write('five');
+  assert.equal(fs.readFileSync(file, 'utf8').trim().split('\n').length, 3);
+  log.clear();
+  assert.equal(fs.existsSync(file), false);
 });

@@ -21,6 +21,7 @@ const UNCLEAR = "There was no clear answer from GitHub, so CRMatcher can't tell 
 const MOVED = 'This project has a new name or owner on GitHub. Choose it again under Change project.';
 const CHANGED = 'Someone changed the levels on GitHub in the meantime, so nothing was saved. Your choices are still marked here. Check the list and save again.';
 const TOO_LARGE = 'The team file is too large.';
+const PATIENCE = 30 * 1000; // A request without an answer after this has failed. Without it, one lost request would stop the checks for good.
 const BLOCKED_PAUSE = 30 * 60 * 1000; // GitHub asks not to keep trying what it does not allow
 
 const wait = (ms, signal) => new Promise((resolve, reject) => {
@@ -30,7 +31,7 @@ const wait = (ms, signal) => new Promise((resolve, reject) => {
 });
 
 // store: { load(), save(session), clear() }. save() returns false when it could not save safely.
-function createGitHub({ clientId, fetch, store, onSignedOut = () => {}, now = Date.now, sleep = wait }) {
+function createGitHub({ clientId, fetch, store, onSignedOut = () => {}, now = Date.now, sleep = wait, patience = PATIENCE }) {
   let session = store.load(); // { accessToken, refreshToken, expiresAt }
   let refreshing = null;
   let signIn = null;          // AbortController of the sign-in that is waiting
@@ -59,18 +60,34 @@ function createGitHub({ clientId, fetch, store, onSignedOut = () => {}, now = Da
     return () => { if (from !== account) throw new SignedOutError('You signed out.'); };
   }
 
+  // A request with its whole answer, or an error when that takes too long. Not for the two writes: they are never cut off.
+  async function request(url, options, longest = patience) {
+    const controller = new AbortController();
+    let timer;
+    const late = new Promise((resolve, reject) => {
+      timer = setTimeout(() => { controller.abort(); reject(new Error('No answer')); }, longest);
+    });
+    const answer = async () => {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      const body = await response.arrayBuffer();
+      return new Response([204, 304].includes(response.status) ? null : body, { status: response.status, headers: response.headers });
+    };
+    try { return await Promise.race([answer(), late]); } finally { clearTimeout(timer); }
+  }
+
   // ---------- Sign-in (device flow) ----------
 
+  // Longer than reading: a new token that arrives after we stopped waiting is lost
   async function post(url, fields) {
     let response;
     try {
-      response = await fetch(url, {
+      response = await request(url, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ client_id: clientId, ...fields }).toString(),
-      });
+      }, 2 * patience);
     } catch {
-      throw new Error(OFFLINE);
+      throw Object.assign(new Error(OFFLINE), { offline: true });
     }
     try {
       return await response.json();
@@ -185,18 +202,26 @@ function createGitHub({ clientId, fetch, store, onSignedOut = () => {}, now = Da
 
   const get = async path => (await read(path)).json();
 
+  // What is left of the requests GitHub allows per hour
+  let budget = null; // { left, limit, resetAt }
+  function readBudget(headers) {
+    const [left, limit, reset] = ['remaining', 'limit', 'reset'].map(name => Number(headers.get(`x-ratelimit-${name}`) ?? NaN));
+    if (headers.get('x-ratelimit-resource') === 'core' && left >= 0 && limit > 0 && reset > 0) budget = { left, limit, resetAt: reset * 1000 };
+  }
+
   // With a tag from an earlier answer, GitHub may answer 304: nothing changed
   async function read(path, tag, retry = true) {
     const token = await getToken();
     let response;
     try {
-      response = await fetch(API + path, {
+      response = await request(API + path, {
         method: 'GET',
         headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, ...(tag && { 'If-None-Match': tag }) },
       });
     } catch {
-      throw new Error(OFFLINE);
+      throw Object.assign(new Error(OFFLINE), { offline: true });
     }
+    readBudget(response.headers);
     if (response.ok || (tag && response.status === 304)) return response;
     if (response.status === 401) {
       if (!session) throw new SignedOutError('You signed out.');
@@ -350,15 +375,26 @@ function createGitHub({ clientId, fetch, store, onSignedOut = () => {}, now = Da
     const all = long ? await getAll(path) : list;
     return {
       tag: long ? null : response.headers.get('etag'),
-      reviews: all.map(item => ({ id: item.id, state: item.state, login: item.user?.login || 'ghost', bot: item.user?.type === 'Bot' })),
+      reviews: all.map(item => ({ id: item.id, state: item.state, login: item.user?.login || 'ghost', bot: item.user?.type === 'Bot', at: item.submitted_at })),
     };
   }
 
-  // Who asked for reviews, merged or closed
-  async function getActors(project, number) {
-    const list = await getAll(`/repos/${checkProject(project)}/issues/${checkNumber(number)}/events`);
-    list.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)); // The order is not documented
-    return list.map(item => ({ event: item.event, actor: item.actor?.login || null, reviewer: item.requested_reviewer?.login || null, at: item.created_at }));
+  // Who asked for reviews, took them back, merged or closed. Null when nothing changed since the tag.
+  async function getActors(project, number, tag) {
+    const path = `/repos/${checkProject(project)}/issues/${checkNumber(number)}/events`;
+    const response = await read(`${path}?per_page=100`, tag);
+    if (response.status === 304) return null;
+    const first = await response.json();
+    const long = first.length === 100; // As with the reviews
+    const list = long ? await getAll(path) : first;
+    list.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id); // The order is not documented
+    return {
+      tag: long ? null : response.headers.get('etag'),
+      events: list.map(item => ({
+        id: item.id, event: item.event, actor: item.actor?.login || null, at: item.created_at,
+        reviewer: item.requested_reviewer?.type === 'Bot' ? null : item.requested_reviewer?.login || null,
+      })),
+    };
   }
 
   const getLogin = async () => login || (await getMe()).login;
@@ -434,7 +470,7 @@ function createGitHub({ clientId, fetch, store, onSignedOut = () => {}, now = Da
     levels: status === 'ok' ? { ...levels, ...Object.fromEntries((admin ? [...leaders, me] : []).map(name => [name.toLowerCase(), 'senior'])) } : null,
   });
 
-  // For the check every 2 minutes: { project, team } of the project on the board, or null
+  // For the check in the background: { project, team } of the project on the board, or null
   async function checkTeam() {
     const old = teamFiles.get(board?.project);
     if (!old || (old.status === 'blocked' && now() - old.readAt < BLOCKED_PAUSE)) return null;
@@ -688,7 +724,7 @@ function createGitHub({ clientId, fetch, store, onSignedOut = () => {}, now = Da
     startSignIn, cancelSignIn, signOut, getMe, getProjects, getPulls, getReviews,
     takeReview, releaseReview,
     getTeam, checkTeam, getPeople, saveTeam,
-    getLogin, getActivity, getOpenActivity, getReviewIds, getActors,
+    getLogin, getActivity, getOpenActivity, getReviewIds, getActors, getBudget: () => budget,
   };
 }
 

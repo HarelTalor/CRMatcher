@@ -56,4 +56,11 @@ function toNotifications({ events, summary, me }) {
   return [{ title: `${events.length} updates on GitHub`, body: clean(`${parts.join(', ')} in ${where}`, 240), url: null }];
 }
 
-module.exports = { toNotifications, clean };
+// What Electron says when Windows refuses a notification: 'off' when it is turned off in Windows' settings, else a code
+function toRefusal(text) {
+  const code = String(text).match(/-\d{6,}/)?.[0];
+  if (code === '-2143420143' || code === '-2143420140' || /settings prevent/i.test(text)) return 'off';
+  return code || 'unknown';
+}
+
+module.exports = { toNotifications, toRefusal, clean };

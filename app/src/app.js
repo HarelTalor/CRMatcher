@@ -12,12 +12,14 @@ const { PLAYER_POLICY, createSounds } = require('./sounds');
 const { createBackground } = require('./background');
 const { createFollowing } = require('./following');
 const { createMemory, createWatch } = require('./watch');
-const { toNotifications } = require('./news');
+const { createLog } = require('./log');
+const { toNotifications, toRefusal } = require('./news');
 const { SURPRISE_POLICY, createSurprise } = require('./surprise');
 
 const ORIGIN = 'app://crmatcher';
 const UI = path.join(__dirname, 'ui');
 const CODE_PAGE = 'https://github.com/login/device';
+const WINDOWS_SETTINGS = 'ms-settings:notifications'; // learn.microsoft.com/windows/apps/develop/launch/launch-settings
 const YOUTUBE_PAGES = ['https://www.youtube.com/t/terms', 'https://policies.google.com/privacy']; // YouTube asks apps with its player to link these
 
 // The page itself is served as app://crmatcher/, so it has a real origin and a strict policy
@@ -25,7 +27,7 @@ const POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; font-sr
   + "img-src https://avatars.githubusercontent.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 // Everything that touches the outside world comes in from main.js, so the tests can pass in fakes
-function start({ version, appId, clientId, appSlug, fetch, openExternal, copyText, safeStorage, getUpdater, autostart, showNotification, clearNotifications = () => {}, pickSound, isMuted = false, surpriseTest = {}, args = [], updateDelay }) {
+function start({ version, appId, clientId, appSlug, fetch, openExternal, copyText, safeStorage, getUpdater, autostart, showNotification, clearNotifications = () => {}, pickSound, isMuted = false, surpriseTest = {}, args = [], updateDelay, teamEvery }) {
   // Two running copies would use up each other's refresh token
   if (!app.requestSingleInstanceLock()) return app.quit();
 
@@ -44,6 +46,8 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
   let settings = null;
   let background = null;
   let watch = null;
+  let log = null;
+  let refusal = null; // Why Windows refused the last notification
   let following = null;
   let sounds = null;
   let surprise = null;
@@ -83,16 +87,32 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
     else watch.forget();
   }
 
+  // Nothing is written once someone signed out, because that deletes the log
+  const writeLog = text => { if (github.isSignedIn()) log.write(text); };
+
   // Several at once make one sound. Windows makes its own sound, the others come from the app.
-  function notify(items) {
+  // Gives true or false for each one: did Windows take it?
+  async function notify(items) {
     const isWindows = sounds.get() === 'default';
-    items.forEach((item, i) => showNotification({ ...item, silent: !isWindows || i > 0 }));
-    if (items.length && !isWindows) sounds.play().catch(error => console.error('Could not play the sound:', error.message));
+    const answers = await Promise.all(items.map((item, i) => showNotification({ ...item, silent: !isWindows || i > 0 })));
+    const refusals = answers.map(text => typeof text === 'string' ? toRefusal(text) : null);
+    const before = refusal;
+    refusal = refusals.find(Boolean) || null;
+    if (refusal !== before) {
+      writeLog(`windows: ${refusal ? `refused a notification, ${refusal}` : 'takes notifications again'}`);
+      sendCheck();
+    }
+    if (refusals.includes(null) && !isWindows) sounds.play().catch(error => console.error('Could not play the sound:', error.message));
+    return refusals.map(text => text === null);
   }
 
   function showNews(news) {
-    notify(toNotifications(news).map(({ title, body, url }) => ({ title, body, onClick: () => url ? openLink(url) : background.show() })));
+    return notify(toNotifications(news).map(({ title, body, url }) => ({ title, body, onClick: () => url ? openLink(url) : background.show() })));
   }
+
+  // For the line on the Notifications screen
+  const getCheck = () => ({ ...watch.getStatus(), refusal });
+  const sendCheck = () => send('check', getCheck());
 
   // Otherwise nobody would notice that the notifications stopped
   function saySignedOut() {
@@ -100,7 +120,7 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
     notify([{ title: 'CRMatcher is signed out', body: 'Sign in again to keep getting notifications.', onClick: background.show }]);
   }
 
-  const getNotificationState = () => ({ notifications: settings.get('notifications'), startWithWindows: settings.get('startWithWindows'), sound: sounds.describe() });
+  const getNotificationState = () => ({ notifications: settings.get('notifications'), startWithWindows: settings.get('startWithWindows'), sound: sounds.describe(), check: getCheck() });
 
   function serve(request) {
     const url = new URL(request.url);
@@ -163,6 +183,7 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
       watch.forget();
       following.forget();
       settings.set({ choices: null }); // Names of projects
+      log.clear();
       clearNotifications();
     });
     answer('get-me', () => github.getMe());
@@ -203,6 +224,13 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
       // Only Windows can play its own notification sound
       showNotification({ title: 'This is how CRMatcher sounds', body: '', silent: false, onClick: background.show });
     });
+    // The same way as real news, with the chosen sound
+    answer('test-notification', async () => {
+      if (!background.isOn()) throw new Error('Turn on notifications first.');
+      const [isTaken] = await notify([{ title: 'This is a test from CRMatcher', body: 'Real notifications look like this.', onClick: background.show }]);
+      return { isTaken };
+    });
+    answer('open-windows-settings', () => openExternal(WINDOWS_SETTINGS));
     answer('try-me', async () => { await surprise.start(win); return getNotificationState(); });
     answer('set-zoom', percent => setZoom(percent));
     answer('check-for-updates', () => updates?.checkNow());
@@ -242,7 +270,7 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
   app.on('second-instance', (event, commandLine) => {
     if (!commandLine.includes('--hidden')) background?.show();
   });
-  app.on('before-quit', () => background?.quitting());
+  app.on('before-quit', () => { background?.quitting(); watch?.quitting(); });
   app.on('window-all-closed', () => app.quit());
 
   return app.whenReady().then(() => {
@@ -258,16 +286,18 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
         send('signed-out', message);
         watch.forget();
         following.forget();
+        log.clear();
         if (!win?.isVisible()) saySignedOut();
       },
     });
+    log = createLog(path.join(app.getPath('userData'), 'log.txt'));
     settings = createSettings(path.join(app.getPath('userData'), 'settings.json'));
     following = createFollowing({ github, settings });
     sounds = createSounds({ settings, file: path.join(app.getPath('userData'), 'my-sound.wav'), pickFile: pickSound, isMuted, playerUrl: `${ORIGIN}/player.html` });
     // In a session of its own, so it shares nothing with the app
     const apart = session.fromPartition('surprise');
     apart.protocol.handle('app', serve);
-    surprise = createSurprise({ url: `${ORIGIN}/surprise.html`, session: apart, appId, isMuted, openExternal, ...surpriseTest });
+    surprise = createSurprise({ url: `${ORIGIN}/surprise.html`, session: apart, appId, isMuted, openExternal, log: writeLog, ...surpriseTest });
     background = createBackground({
       icon: path.join(__dirname, 'tray.ico'),
       settings,
@@ -283,6 +313,9 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
       memory: createMemory(path.join(app.getPath('userData'), 'news.json')),
       getFollowed: () => following.getFollowed(),
       notify: showNews,
+      teamEvery,
+      onStatus: sendCheck,
+      log: writeLog,
       checkTeam: async () => {
         const news = await github.checkTeam();
         if (news) send('team', news);
@@ -294,6 +327,7 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
     addCalls();
     isHidden = background.begin(args);
     openWindow();
+    writeLog(`app: ${version} started, notifications: ${{ true: 'on', false: 'off' }[settings.get('notifications')] || 'not answered yet'}`);
     updateWatch();
     if (isHidden && !github.isSignedIn()) saySignedOut();
     const updater = getUpdater();

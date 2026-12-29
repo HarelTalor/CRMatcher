@@ -27,6 +27,7 @@ const fake = { approve: false, count: 5, token: 1, projects: ['my-team/my-projec
 async function fakeFetch(url, options) {
   const { pathname, origin } = new URL(url);
   fake.calls.push(`${options.method} ${origin}${pathname}`);
+  if (fake.refuse === 'offline') throw new Error('offline');
   if (pathname === '/login/device/code') return json({ device_code: 'd', user_code: 'WDJB-MJHT', expires_in: 900, interval: 0.1 });
   if (pathname === '/login/oauth/access_token') {
     const fields = new URLSearchParams(options.body);
@@ -66,7 +67,7 @@ async function fakeFetch(url, options) {
   }
   const single = pathname.match(/pulls\/(\d+)$/);
   if (single) return json(pullItem(200 - single[1]));
-  if (pathname.endsWith('/events')) return json([]);
+  if (pathname.endsWith('/events')) return json(fake.events || []);
   if (pathname.endsWith('/pulls')) return json([...(fake.extra || []), ...Array.from({ length: fake.count }, (_, i) => pullItem(i))]);
   return json({}, 404);
 }
@@ -90,7 +91,7 @@ const updater = Object.assign(new EventEmitter(), { checks: 0, answer: async () 
 async function main() {
   const win = await start({
     version: '1.2.3',
-    appId: 'io.github.hareltalor.crmatcher.check', autostart: fake.autostart, showNotification: item => fake.shown.push(item), updateDelay: 300, isMuted: true, surpriseTest: { show() { fake.surprises = (fake.surprises || 0) + 1; }, longest: 0.6 }, pickSound: async () => fake.pick,
+    appId: 'io.github.hareltalor.crmatcher.check', autostart: fake.autostart, showNotification: item => { fake.shown.push(item); return fake.windows; }, updateDelay: 300, teamEvery: 0, isMuted: true, surpriseTest: { show() { fake.surprises = (fake.surprises || 0) + 1; }, longest: 0.6 }, pickSound: async () => fake.pick,
     clientId: 'Iv1.test', appSlug: 'crmatcher-test', fetch: fakeFetch, safeStorage,
     openExternal: url => fake.opened.push(url), copyText: async text => { if (fake.refuse === 'copy') throw new Error('no'); fake.copied = text; }, getUpdater: () => updater,
   });
@@ -313,6 +314,73 @@ async function main() {
   await until(`${shown('settings')} && document.querySelectorAll("#settings-projects input").length === 3`);
   assert.deepEqual(await js('["set-notifications", "set-start"].map(id => document.getElementById(id).checked)'), [true, true]);
   await shot('19-settings');
+
+  // The line about the last check, and the test notification with the chosen sound
+  const statusText = 'document.getElementById("check-status").textContent';
+  await until(`/^Last check \\d\\d:\\d\\d, working\\.$/.test(${statusText})`);
+  assert.ok(!await js(shown('windows-settings')));
+  const test = async () => {
+    const count = fake.shown.length;
+    await click('test-notification');
+    await until('!document.getElementById("test-notification").disabled && !!document.getElementById("test-result").textContent');
+    assert.equal(fake.shown.length, count + 1);
+    return [fake.shown.at(-1).title, fake.shown.at(-1).silent, await js('document.getElementById("test-result").textContent.split(".")[0]')];
+  };
+  assert.deepEqual(await test(), ['This is a test from CRMatcher', false, 'Sent']);
+  await js('crmatcher.setSound("stadium-horn")');
+  assert.deepEqual(await test(), ['This is a test from CRMatcher', true, 'Sent']);
+  await js('crmatcher.setSound("default")');
+  await click('windows-settings');
+  await until('true');
+  assert.equal(fake.opened.at(-1), 'ms-settings:notifications');
+  fake.windows = Promise.resolve('Settings prevent the notification from being delivered. (-2143420143)');
+  assert.equal((await test())[2], 'Windows did not take it');
+  assert.ok((await js(statusText)).startsWith('Notifications from CRMatcher are turned off in Windows. Last check'));
+  assert.ok(await js(shown('windows-settings')));
+  await shot('34-off-in-windows');
+  await checkLayouts('notifications turned off in Windows');
+
+  // The window is closed to the clock, and someone takes the review and keeps it. Windows refuses at first.
+  const mine = { ...pullItem(0), number: 202, title: 'Mine', user: user('avi-t'), created_at: new Date().toISOString(), updated_at: new Date().toISOString(), requested_reviewers: [] };
+  const checkUntil = async (check, what) => {
+    for (let i = 0; i < 100 && !check(); i++) {
+      powerMonitor.emit('resume');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(check(), what);
+  };
+  fake.extra = [mine];
+  await checkUntil(() => JSON.parse(fs.readFileSync(news)).projects['my-team/my-project'].pulls[202], 'the new pull request is noticed');
+  win.close();
+  assert.ok(!win.isVisible());
+  const at = new Date(Date.now() + 1000).toISOString();
+  fake.events = [{ id: 1, event: 'review_requested', actor: user('dan-l'), requested_reviewer: user('dan-l'), created_at: at }];
+  Object.assign(mine, { updated_at: at, requested_reviewers: [user('dan-l')] });
+  const countBefore = fake.shown.length;
+  const taken = () => fake.shown.slice(countBefore).filter(item => item.title === 'dan-l took the review of your pull request').length;
+  await checkUntil(() => taken() >= 2, 'refused news is tried again');
+  fake.windows = null;
+  const tries = taken();
+  await checkUntil(() => taken() > tries, 'and then shown');
+  for (let i = 0; i < 10; i++) { powerMonitor.emit('resume'); await new Promise(resolve => setTimeout(resolve, 50)); }
+  assert.equal(taken(), tries + 1);
+  fake.shown.at(-1).onClick();
+  assert.equal(fake.opened.at(-1), 'https://github.com/my-team/my-project/pull/202');
+  win.show();
+  assert.ok(!(await js(statusText)).includes('Windows'));
+
+  fake.refuse = 'offline';
+  await checkNow(`${statusText}.includes("GitHub can't be reached")`);
+  await checkLayouts('notifications while offline');
+  fake.refuse = null;
+  await checkNow(`${statusText}.endsWith(", working.")`);
+  const log = path.join(app.getPath('userData'), 'log.txt');
+  const logText = fs.readFileSync(log, 'utf8');
+  for (const line of ['check: working, projects: 1', 'windows: refused a notification, off', 'news: 1 found, 0 taken by Windows', 'news: 1 found, 1 taken by Windows', 'windows: takes notifications again', 'check: offline']) assert.ok(logText.includes(line), `${line} in ${logText}`);
+  assert.ok(!/dan-l|avi-t|my-team|my-project|Mine|gh[ur]_/.test(logText), logText);
+  fake.extra = fake.events = null;
+  step('the last check, the test notification, a refusal by Windows, and a review taken while the window is closed');
+
   const list = () => js('[...document.getElementById("set-sound").options].map(option => option.text)');
   assert.deepEqual([(await list()).slice(0, 3), (await list()).length], [['Windows default', 'No sound', 'Dun dun duuun'], 6]);
   const chooseSound = id => js(`(() => { const box = document.getElementById('set-sound'); box.value = '${id}'; box.dispatchEvent(new Event('change')); })()`);
@@ -335,6 +403,7 @@ async function main() {
   await until('document.getElementById("set-sound").value === "default"');
   await new Promise(resolve => setTimeout(resolve, 900));
   assert.deepEqual([await soundNow(), fake.surprises, fake.shown.length], [['default', 'default'], 1, shownBefore]);
+  assert.match(fs.readFileSync(log, 'utf8'), /try me: closed after [\d.]+ s, too long/);
   await chooseSound('none');
   await until('document.getElementById("play-sound").disabled');
   await chooseSound('stadium-horn');
@@ -663,17 +732,20 @@ async function main() {
   await until('document.querySelector("#projects button[aria-current]")');
   await click('picker-cancel');
   await until(shown('board'));
+  assert.ok(fs.existsSync(log));
   fake.refuse = 'refresh';
   await click('refresh');
   await until(`${shown('connect-notice')} && ${shown('sign-in')}`);
-  assert.ok(!fs.existsSync(file));
+  assert.ok(!fs.existsSync(file) && !fs.existsSync(log));
   step('a refused renewal goes back to sign-in and deletes the saved sign-in');
 
   fake.refuse = null;
   await click('sign-in');
   await until(shown('board'));
+  fs.writeFileSync(log, 'x');
   await click('sign-out');
   await until(shown('sign-in'));
+  assert.ok(!fs.existsSync(log));
   win.setSize(400, 800);
   await shot('9-sign-in-narrow');
   await checkLayouts('sign-in');
@@ -721,7 +793,7 @@ async function main() {
 
   const odd = fake.calls.filter(call => !/^(GET https:\/\/api\.github\.com\/|POST https:\/\/github\.com\/login\/|(POST|DELETE) https:\/\/api\.github\.com\/repos\/my-team\/my-project\/pulls\/(199|197)\/requested_reviewers$|PUT https:\/\/api\.github\.com\/repos\/my-team\/my-project\/contents\/crmatcher-database\/team\.json$)/.test(call));
   assert.deepEqual(odd, []);
-  assert.deepEqual(problems.filter(text => text.startsWith('Check for news')), []);
+  assert.deepEqual(problems.filter(text => text.startsWith('Check for news') && !text.includes('Could not reach GitHub') && !text.includes('sign')), []);
   assert.ok(fake.bodies.every(body => body === '{"reviewers":["avi-t"]}'));
   console.log(`Page messages: ${JSON.stringify(messages)}`);
 }

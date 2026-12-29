@@ -104,6 +104,14 @@
           <p class="quiet">CRMatcher keeps running near the clock when you close the window.</p></li>
         <li><label><input id="set-start" type="checkbox"> <span>Start with Windows</span></label></li>
       </ul>
+      <div id="check" hidden>
+        <p id="check-status"></p>
+        <div class="sound">
+          <button id="test-notification" class="button" type="button">Send a test notification</button>
+          <button id="windows-settings" class="text-button" type="button" hidden>Open Windows settings</button>
+        </div>
+        <p id="test-result" class="quiet small" role="status"></p>
+      </div>
       <h2 id="sound-title">Sound</h2>
       <div class="sound">
         <select id="set-sound" class="button" aria-labelledby="sound-title"></select>

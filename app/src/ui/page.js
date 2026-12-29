@@ -396,7 +396,30 @@ function showNotifications(state) {
   $('set-start').checked = notifications === true && state.startWithWindows;
   $('set-start').disabled = notifications !== true;
   showSound(state.sound);
+  showCheck(state.check);
   showAsk();
+}
+
+const toClock = time => new Date(time).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+
+// "Last check 17:20, working", or what is wrong
+function showCheck({ at, problem, until, projects, refusal }) {
+  $('check').hidden = notifications !== true;
+  const last = at ? `Last check ${toClock(at)}` : 'No check has worked yet';
+  const text = {
+    offline: `${last}. Now GitHub can't be reached. Check the internet connection.`,
+    low: `${last}. GitHub's hourly limit is almost used up, so the next check is at ${toClock(until)}.`,
+    wait: `${last}. GitHub asked to wait, so the next check is at ${toClock(until)}.`,
+    refused: `${last}. GitHub doesn't let CRMatcher read ${projects?.join(', ')}. Is the CRMatcher app still installed there?`,
+    'no-project': 'No project is ticked below, so you get no notifications.',
+    github: `${last}. GitHub has a problem now. CRMatcher keeps trying.`,
+    unknown: `${last}. The last try did not work. CRMatcher keeps trying.`,
+  }[problem] || (at ? `${last}, working.` : 'Checking GitHub for the first time…');
+  const windows = refusal === 'off' ? 'Notifications from CRMatcher are turned off in Windows. '
+    : refusal ? `Windows refused the last notification (${refusal}). ` : '';
+  $('check-status').textContent = windows + text;
+  $('check-status').className = windows || problem ? 'error' : 'quiet';
+  if (refusal === 'off') $('windows-settings').hidden = false;
 }
 
 let soundState = null;
@@ -470,7 +493,8 @@ function showScreen(name) {
 
 function openSettings() {
   showScreen('settings');
-  $('settings-error').textContent = $('sound-error').textContent = '';
+  $('settings-error').textContent = $('sound-error').textContent = $('test-result').textContent = '';
+  $('windows-settings').hidden = true;
   showAsk();
   $('set-notifications').focus();
   loadFollowing();
@@ -930,6 +954,20 @@ $('set-sound').addEventListener('change', () => {
 });
 const playSound = useSound(github.playSound), tryMe = useSound(github.tryMe);
 $('play-sound').addEventListener('click', () => (isTryMe ? tryMe : playSound)());
+$('test-notification').addEventListener('click', async () => {
+  const button = $('test-notification');
+  button.disabled = true;
+  $('test-result').textContent = '';
+  try {
+    const { isTaken } = await github.testNotification();
+    $('windows-settings').hidden = false; // Windows does not always say that it is turned off there
+    $('test-result').textContent = isTaken ? "Sent. Don't see it? Check Do not disturb and CRMatcher in Windows' settings, and the list next to the clock." : 'Windows did not take it.';
+  } catch (error) {
+    $('test-result').textContent = error.message;
+  }
+  button.disabled = false;
+});
+$('windows-settings').addEventListener('click', () => github.openWindowsSettings().catch(error => { $('test-result').textContent = error.message; }));
 $('pick-sound').addEventListener('click', useSound(github.pickSound));
 $('remove-sound').addEventListener('click', () => { useSound(github.removeSound)(); $('set-sound').focus(); });
 $('set-start').addEventListener('change', choose(github.setStartWithWindows, $('set-start')));
@@ -952,6 +990,7 @@ github.onUpdateFailed(() => showUpdateStatus('download-failed'));
 github.onZoom(showZoom);
 github.onTeam(news => { if (me && news.project === project) setTeam(news.team); });
 github.onNotifications(showNotifications);
+github.onCheck(showCheck);
 
 // Coming back from GitHub: look for new projects, or look again if the last check is over a minute old
 window.addEventListener('focus', () => {
