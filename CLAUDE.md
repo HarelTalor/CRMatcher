@@ -10,7 +10,7 @@ CRMatcher is a Windows app (Electron) that shows the open pull requests of one G
 
 Run in `app/`: `npm start`, `npm test`, `npm run dist` (installer, no upload), `npm run release` (uploads a draft release). `app/README.md` explains them, the GitHub App settings and how to release. `tools/work.mjs` runs everything in a copy at `.crmatcher-build\app` in the user folder, so OneDrive never syncs the packages. Do not run `npm install` in `app/`.
 
-`npm test` runs the logic tests, then opens the real window against made-up GitHub answers (`test/window.js`), then opens it again to check what is remembered (`test/restart.js`). It saves pictures of the screens in `shots` in that copy.
+`npm test` runs the logic tests and `test/sound.js`, then opens the real window against made-up GitHub answers (`test/window.js`), then opens it again to check what is remembered (`test/restart.js`). It saves pictures of the screens in `shots` in that copy. `test/off-screen.js` keeps every test window outside the screens and without focus, because someone may be working: load it with `-r` when running one test by hand.
 
 ## History
 
@@ -22,7 +22,7 @@ The project began as a Next.js app (still on `origin/test`), then became an offl
 
 **GitHub.** `src/github.js` does the sign-in, renews tokens and reads. GitHub accepts each refresh token once, so all callers share one refresh. `src/token-store.js` keeps the sign-in in one file, encrypted by Windows.
 
-**Screens.** `openConnect()`, `openPicker()` and `openBoard()` switch between static blocks in `src/ui/index.html`. Only the rows and the project list are built in JavaScript: `render()` redraws all rows, `renderRow()` redraws one pull request. With more than 12 pull requests, `#rows` gets the `compact` class.
+**Screens.** `openConnect()`, `openPicker()` and `openBoard()` switch between static blocks in `src/ui/index.html`. After sign-in, `showScreen()` shows one of them and marks its tab. Only the rows and the project list are built in JavaScript: `render()` redraws all rows, `renderRow()` redraws one pull request. With more than 12 pull requests, `#rows` gets the `compact` class.
 
 **Loading.** `load()` fetches the open pull requests, draws them, then fetches the reviews of each one, six at a time. `run` goes up with every load and `visit` with every sign-in and sign-out, and late answers from an older one are dropped. It runs on open, on Refresh, and when the window gets focus more than a minute after the last check. If a request fails, the rows already shown stay.
 
@@ -30,17 +30,21 @@ The project began as a Next.js app (still on `origin/test`), then became an offl
 
 **Taking a review.** "Take review" and "Release" call `takeReview()` and `releaseReview()` in `src/github.js`, which add or remove the signed-in person as a requested reviewer. The page sends only a pull request number; the project and username come from the main process. The pull request is read again before and after the change, and a change is never repeated by itself. `getReviewers()` is in `src/ui/reviewers.js` because the main process uses it too. "Release" shows only for reviews taken on this computer.
 
-**Juniors and seniors.** Each project has `crmatcher-database/team.json` on its default branch. `src/team.js` holds the format, `getTeam()`, `getPeople()` and `saveTeam()` in `src/github.js` read and save it. The rules are in `src/ui/reviewers.js`: the second review is for seniors, and a senior alone shows in the second box. `takeReview()` checks them again with fresh levels. Without a valid file, or when GitHub refuses the reading, `levels` is null and there are no levels. `saveTeam()` works only for the project on the board, checks the admin role again, never overwrites a file that changed since the Team screen read it, and replaces an unreadable one only after a question. Unknown fields and people stay in the file.
+**Juniors and seniors.** Each project has `crmatcher-database/team.json` on its default branch. `src/team.js` holds the format, `getTeam()`, `getPeople()` and `saveTeam()` in `src/github.js` read and save it. The rules are in `src/ui/reviewers.js`: the second review is for seniors, and a senior alone shows in the second box. `takeReview()` checks them again with fresh levels. Without a valid file, or when GitHub refuses the reading, `levels` is null and there are no levels. `saveTeam()` works only for the project on the board, checks the admin role again, never overwrites a file that changed since the Team screen read it, and replaces an unreadable one only after a question. Unknown fields and people stay in the file. Unsaved choices stay per project until sign-out or quitting.
 
 **Roles.** `getProjects()` in `src/github.js` gives each project with the person's GitHub role. Admin is team leader, everyone else is developer. `src/following.js` turns that into the followed projects and saves only what the person changed, so a new role counts at once.
 
 **Notifications.** `src/watch.js` checks the followed projects every 2 minutes and compares them with `news.json`. The same check reads the team file of the project on the board and sends it to the page. The first look at a project, or at a new "everything" choice, only remembers. News is saved before it is shown, so nothing shows twice. `src/news.js` makes the texts. ETags are kept in memory only. Titles are never saved.
 
+**Sounds.** Windows plays the default sound. `src/sounds.js` plays the funny ones and a person's own one in a hidden window with `src/ui/player.html`, which has its own policy, and the notification is silent then. `tools/sounds.mjs` makes the files in `src/ui/sounds/`, except the DJ air horn (CC0, see `app/README.md`). The repository is public: add only sounds that are free to share, and never known songs. "Try me" (`src/surprise.js`) covers the screen after Play, never for a real notification, in a window with its own session that always closes from the main process. It plays the video in YouTube's own player: nothing of the song goes into the repository, and nothing may cover the player. Someone's own file is only read by the main process, which keeps the first 5 seconds as `my-sound.wav`. Tests pass `isMuted`.
+
+**Releases.** A person who submits a review also leaves GitHub's list of asked people. `src/watch.js` calls it a release only with a `review_request_removed` event, or when GitHub refuses the events and there is no new review. `format` in `news.json` goes up when it starts to remember something new, so old things are not shown as news.
+
 **Near the clock.** With notifications on, `src/background.js` hides the window instead of closing it and installs a waiting update after a minute hidden. `--hidden` starts without a window. The app ID for Windows is `appId` in `package.json`, next to the same value under `build`.
 
 **Updates and installer.** `src/updates.js` checks at the start, every 30 minutes and on request. Only a requested check reports a failure. `resources/installer.nsh` adds our pages to electron-builder's setup window. Test it only with a separate app ID and name, never over someone's installed CRMatcher.
 
-**Storage.** In the app's data folder: `sign-in.bin` (encrypted tokens), `zoom.json`, `settings.json`, and `news.json` while notifications are on. In `localStorage`: `crmatcher_project_v1`, `crmatcher_taken_v1`, and `crmatcher_theme_v1` only while the chosen mode differs from the computer's.
+**Storage.** In the app's data folder: `sign-in.bin` (encrypted tokens), `zoom.json`, `settings.json`, `news.json` while notifications are on, and `my-sound.wav` for someone's own sound. In `localStorage`: `crmatcher_project_v1`, `crmatcher_taken_v1`, and `crmatcher_theme_v1` only while the chosen mode differs from the computer's.
 
 ## Rules
 
@@ -50,7 +54,7 @@ The project began as a Next.js app (still on `origin/test`), then became an offl
 - GitHub's raw answers must not reach the disk, so requests use `cache: 'no-store'`.
 - If what the app reads changes, change the box on the sign-in screen and `README.md` too.
 - Titles and names are written by other people. Build elements with `el()`, which uses text nodes; do not use `innerHTML`.
-- The Content-Security-Policy in `src/app.js` lists the only hosts the page may contact.
+- The Content-Security-Policy in `src/app.js` lists the only hosts the page may contact. Links open only github.com, YouTube's and Google's terms, and `src/surprise.js` one video. Only the surprise window contacts YouTube.
 
 ## Styling
 

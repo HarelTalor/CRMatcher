@@ -8,27 +8,30 @@ const { createTokenStore } = require('./token-store');
 const { STEPS, createZoom } = require('./zoom');
 const { startUpdates } = require('./updates');
 const { createSettings } = require('./settings');
+const { PLAYER_POLICY, createSounds } = require('./sounds');
 const { createBackground } = require('./background');
 const { createFollowing } = require('./following');
 const { createMemory, createWatch } = require('./watch');
 const { toNotifications } = require('./news');
+const { SURPRISE_POLICY, createSurprise } = require('./surprise');
 
 const ORIGIN = 'app://crmatcher';
 const UI = path.join(__dirname, 'ui');
 const CODE_PAGE = 'https://github.com/login/device';
+const YOUTUBE_PAGES = ['https://www.youtube.com/t/terms', 'https://policies.google.com/privacy']; // YouTube asks apps with its player to link these
 
 // The page itself is served as app://crmatcher/, so it has a real origin and a strict policy
 const POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
   + "img-src https://avatars.githubusercontent.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 // Everything that touches the outside world comes in from main.js, so the tests can pass in fakes
-function start({ version, appId, clientId, appSlug, fetch, openExternal, copyText, safeStorage, getUpdater, autostart, showNotification, clearNotifications = () => {}, args = [], updateDelay }) {
+function start({ version, appId, clientId, appSlug, fetch, openExternal, copyText, safeStorage, getUpdater, autostart, showNotification, clearNotifications = () => {}, pickSound, isMuted = false, surpriseTest = {}, args = [], updateDelay }) {
   // Two running copies would use up each other's refresh token
   if (!app.requestSingleInstanceLock()) return app.quit();
 
   app.setAppUserModelId(appId); // Windows shows notifications under this app's name
 
-  protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }]);
+  protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 
   const configured = !!clientId && !clientId.includes('PUT_');
   // Without the app's public name, the general page still lets people change its projects
@@ -42,6 +45,8 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
   let background = null;
   let watch = null;
   let following = null;
+  let sounds = null;
+  let surprise = null;
   let isHidden = false; // Started without showing the window
 
   const send = (name, value) => { if (win && !win.isDestroyed()) win.webContents.send(name, value); };
@@ -49,6 +54,7 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
   function openLink(url) {
     let target;
     try { target = new URL(url); } catch { return; }
+    if (YOUTUBE_PAGES.includes(url)) return openExternal(url);
     if (target.protocol === 'https:' && target.host === 'github.com' && !target.username) openExternal(target.href);
   }
 
@@ -77,27 +83,34 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
     else watch.forget();
   }
 
+  // Several at once make one sound. Windows makes its own sound, the others come from the app.
+  function notify(items) {
+    const isWindows = sounds.get() === 'default';
+    items.forEach((item, i) => showNotification({ ...item, silent: !isWindows || i > 0 }));
+    if (items.length && !isWindows) sounds.play().catch(error => console.error('Could not play the sound:', error.message));
+  }
+
   function showNews(news) {
-    for (const { title, body, url } of toNotifications(news)) {
-      showNotification({ title, body, onClick: () => url ? openLink(url) : background.show() });
-    }
+    notify(toNotifications(news).map(({ title, body, url }) => ({ title, body, onClick: () => url ? openLink(url) : background.show() })));
   }
 
   // Otherwise nobody would notice that the notifications stopped
   function saySignedOut() {
     if (!background.isOn()) return;
-    showNotification({ title: 'CRMatcher is signed out', body: 'Sign in again to keep getting notifications.', onClick: background.show });
+    notify([{ title: 'CRMatcher is signed out', body: 'Sign in again to keep getting notifications.', onClick: background.show }]);
   }
 
-  const getNotificationState = () => ({ notifications: settings.get('notifications'), startWithWindows: settings.get('startWithWindows') });
+  const getNotificationState = () => ({ notifications: settings.get('notifications'), startWithWindows: settings.get('startWithWindows'), sound: sounds.describe() });
 
   function serve(request) {
     const url = new URL(request.url);
+    const own = url.host === 'crmatcher' && sounds.serve(url.pathname);
+    if (own) return own;
     const file = path.join(UI, path.normalize(decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)));
     if (url.host !== 'crmatcher' || !file.startsWith(UI + path.sep)) return new Response('Not found', { status: 404 });
     return net.fetch(pathToFileURL(file).href).then(answer => {
       const headers = new Headers(answer.headers);
-      headers.set('Content-Security-Policy', POLICY);
+      headers.set('Content-Security-Policy', { '/player.html': PLAYER_POLICY, '/surprise.html': SURPRISE_POLICY }[url.pathname] || POLICY);
       headers.set('X-Content-Type-Options', 'nosniff');
       return new Response(answer.body, { status: answer.status, headers });
     }, () => new Response('Not found', { status: 404 }));
@@ -167,7 +180,11 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
       if (result.changed) watch.tookReview(result.project, number);
       return result;
     });
-    answer('release-review', number => github.releaseReview(number));
+    answer('release-review', async number => {
+      const result = await github.releaseReview(number);
+      if (result.changed) watch.releasedReview(result.project, number);
+      return result;
+    });
     answer('get-team', project => github.getTeam(project));
     answer('get-people', () => github.getPeople());
     answer('save-team', (picks, replace) => github.saveTeam(picks, replace));
@@ -178,6 +195,15 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
     };
     answer('set-notifications', setSwitch('notifications'));
     answer('set-start-with-windows', setSwitch('startWithWindows'));
+    answer('set-sound', id => { sounds.choose(id); return getNotificationState(); });
+    answer('pick-sound', async () => { await sounds.pick(win); return getNotificationState(); });
+    answer('remove-sound', () => { sounds.remove(); return getNotificationState(); });
+    answer('play-sound', () => {
+      if (sounds.get() !== 'default') return sounds.play();
+      // Only Windows can play its own notification sound
+      showNotification({ title: 'This is how CRMatcher sounds', body: '', silent: false, onClick: background.show });
+    });
+    answer('try-me', async () => { await surprise.start(win); return getNotificationState(); });
     answer('set-zoom', percent => setZoom(percent));
     answer('check-for-updates', () => updates?.checkNow());
     answer('restart-to-update', () => updates?.restart());
@@ -205,7 +231,7 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
     win.once('ready-to-show', () => { if (!isHidden) win.show(); });
     background.watchWindow(win);
     watchZoomKeys(win.webContents);
-    win.on('closed', () => { win = null; });
+    win.on('closed', () => { win = null; sounds.stop(); surprise.close(); });
     win.webContents.setWindowOpenHandler(({ url }) => { openLink(url); return { action: 'deny' }; });
     win.webContents.on('will-navigate', event => { event.preventDefault(); openLink(event.url); });
     win.webContents.on('will-attach-webview', event => event.preventDefault());
@@ -237,6 +263,11 @@ function start({ version, appId, clientId, appSlug, fetch, openExternal, copyTex
     });
     settings = createSettings(path.join(app.getPath('userData'), 'settings.json'));
     following = createFollowing({ github, settings });
+    sounds = createSounds({ settings, file: path.join(app.getPath('userData'), 'my-sound.wav'), pickFile: pickSound, isMuted, playerUrl: `${ORIGIN}/player.html` });
+    // In a session of its own, so it shares nothing with the app
+    const apart = session.fromPartition('surprise');
+    apart.protocol.handle('app', serve);
+    surprise = createSurprise({ url: `${ORIGIN}/surprise.html`, session: apart, appId, isMuted, openExternal, ...surpriseTest });
     background = createBackground({
       icon: path.join(__dirname, 'tray.ico'),
       settings,

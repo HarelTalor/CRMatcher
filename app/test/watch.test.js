@@ -71,6 +71,11 @@ function setup({ follow = [{ project: 'team/app', everything: false }], pulls = 
     pull.events.push({ event: 'review_requested', actor: user(actor), requested_reviewer: user(login), created_at: iso() });
     t.touch(pull);
   };
+  t.unask = (pull, actor, login) => {
+    pull.requested = pull.requested.filter(name => name !== login);
+    pull.events.push({ event: 'review_request_removed', actor: actor && user(actor), requested_reviewer: user(login), created_at: iso() });
+    t.touch(pull);
+  };
   t.close = (pull, actor, merged) => {
     pull.state = 'closed';
     pull.closed = iso();
@@ -215,7 +220,7 @@ test('what an author does with their own pull request says so, and yours stays "
     [['asked', 'dan', 'noa', 'maya'], "dan asked maya to review noa's pull request"],
     [['asked', 'maya', 'noa', 'maya'], "maya took the review of noa's pull request"],
     [['merged', 'dan', 'me'], 'dan merged your pull request'],
-    [['merged', null, 'noa'], "Noa's pull request was merged"],
+    [['merged', null, 'noa'], "noa's pull request was merged"],
     [['ready', 'noa', 'noa'], "noa's pull request is ready for review"],
   ]) assert.equal(title(...event), text);
 });
@@ -237,7 +242,7 @@ test('when GitHub does not say who did it, the text says what happened', async (
   t.ask(a, 'noa', 'me');
   t.close(b, 'dan', true);
   t.close(c, 'dan', false);
-  assert.deepEqual(await t.after(), ["You were asked to review noa's pull request", "Noa's pull request was merged", "Noa's pull request was closed without merging"]);
+  assert.deepEqual(await t.after(), ["You were asked to review noa's pull request", "noa's pull request was merged", "noa's pull request was closed without merging"]);
 });
 
 test('closing and reopening does not repeat old news', async () => {
@@ -394,7 +399,7 @@ test('signing out during a check stops it and deletes what was remembered', asyn
 
 test('only what is needed to compare is saved', async () => {
   const t = setup();
-  t.review(t.open(1, 'me', { title: 'Secret plan', requested: ['dan'] }), 'maya', 'APPROVED');
+  t.review(t.open(1, 'me', { title: 'Secret plan' }), 'maya', 'APPROVED');
   t.open(2, 'noa', { requested: ['dan', 'me'] });
   await t.after(0);
   const text = fs.readFileSync(t.file, 'utf8');
@@ -567,4 +572,214 @@ test('signing out while the projects are read does not pass them on', async () =
   github.getLogin = async () => 'b';
   github.getProjects = async () => [];
   assert.deepEqual(await following.getFollowed(), []);
+});
+
+// ---------- The author hears who becomes a reviewer ----------
+
+test('the author hears who took or was asked for the review', async () => {
+  for (const everything of [false, true]) {
+    const t = setup({ follow: [{ project: 'team/app', everything }] });
+    const mine = t.open(1, 'me');
+    const draft = t.open(2, 'me', { draft: true });
+    await t.after(0);
+    t.time += MINUTE;
+    t.ask(mine, 'dan', 'dan');
+    t.ask(mine, 'maya', 'noa');
+    t.ask(mine, 'me', 'yossi'); // Your own action
+    t.ask(draft, 'dan', 'dan');
+    assert.deepEqual(await t.after(1), ['dan took the review of your pull request', 'maya asked noa to review your pull request', 'dan took the review of your pull request']);
+    t.touch(mine);
+    assert.deepEqual(await t.after(), []);
+    assert.deepEqual(await t.after(40), []);
+    t.restart();
+    assert.deepEqual(await t.after(), []);
+  }
+});
+
+test('others do not hear who took a review, and taking and releasing between two checks shows nothing', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  const other = t.open(2, 'noa');
+  await t.after(0);
+  t.ask(other, 'dan', 'dan');
+  t.ask(mine, 'dan', 'dan');
+  mine.requested = [];
+  assert.deepEqual(await t.after(), []);
+});
+
+test('without a name from GitHub the text about a new reviewer is still true', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.eventsAllowed = false;
+  t.ask(mine, 'dan', 'dan');
+  assert.deepEqual(await t.after(), ['dan is now a reviewer on your pull request']);
+});
+
+test('after updating from 1.0.5 older reviewers are not news, newer ones are', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me');
+  t.ask(mine, 'dan', 'dan');
+  const second = t.open(2, 'me');
+  t.ask(second, 'dan', 'dan');
+  await t.after(0);
+  await t.after();
+  t.watch.stop();
+  const old = JSON.parse(fs.readFileSync(t.file, 'utf8'));
+  delete old.projects['team/app'].format;
+  for (const pull of Object.values(old.projects['team/app'].pulls)) pull.asked = [];
+  fs.writeFileSync(t.file, JSON.stringify(old));
+  t.time += MINUTE;
+  t.ask(mine, 'maya', 'maya');
+  t.restart();
+  assert.deepEqual(await t.after(), ['maya took the review of your pull request']);
+  assert.deepEqual(await t.after(40), []);
+});
+
+test('someone with write access but no admin rights hears about it with the first settings', async () => {
+  const t = setup();
+  const github = { getLogin: async () => 'me', getProjects: async () => [{ name: 'team/app', role: 'write' }] };
+  t.follow = await createFollowing({ github, settings: { get: () => null, set() {} } }).getFollowed();
+  assert.deepEqual(t.follow, [{ project: 'team/app', everything: false }]);
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  t.ask(mine, 'dan', 'dan');
+  assert.deepEqual(await t.after(), ['dan took the review of your pull request']);
+});
+
+// ---------- Releasing a review ----------
+
+test('the author and a team leader hear who released or was removed, once', async () => {
+  for (const everything of [false, true]) {
+    const t = setup({ follow: [{ project: 'team/app', everything }] });
+    const mine = t.open(1, 'me', { requested: ['dan', 'maya', 'yossi'] });
+    const other = t.open(2, 'noa', { requested: ['dan', 'me'] });
+    await t.after(0);
+    t.unask(mine, 'dan', 'dan');
+    t.unask(mine, 'maya', 'yossi');
+    t.unask(mine, 'me', 'maya'); // Your own action
+    t.unask(other, 'dan', 'dan');
+    t.unask(other, 'noa', 'me');
+    const events = (await t.after()).length ? toNotifications({ ...t.shown[0], summary: false }).map(item => item.title) : [];
+    assert.deepEqual(events, ['dan released the review of your pull request', 'maya removed yossi as a reviewer from your pull request',
+      ...(everything ? ["dan released the review of noa's pull request", 'noa removed you as a reviewer from their own pull request'] : [])]);
+    assert.deepEqual(await t.after(), []);
+    t.restart();
+    assert.deepEqual(await t.after(40), []);
+  }
+});
+
+test('submitting a review, merging or closing is not a release', async () => {
+  for (const allowed of [true, false]) {
+    const t = setup({ follow: all });
+    const [one, two, three] = [1, 2, 3].map(number => t.open(number, 'me', { requested: ['dan'] }));
+    await t.after(0);
+    t.eventsAllowed = allowed;
+    t.review(one, 'dan', 'COMMENTED');
+    one.events.push({ event: 'review_request_removed', actor: { login: 'dan' }, requested_reviewer: { login: 'dan' }, created_at: one.updated }); // Even if GitHub writes this too
+    two.requested = [];
+    t.close(two, 'me', true);
+    three.requested = [];
+    t.close(three, 'me', false);
+    const texts = await t.after();
+    assert.deepEqual(texts.slice(0, 1), ['dan commented on your pull request']);
+    assert.ok(!texts.some(text => /reviewer|released/.test(text)), texts.join());
+    assert.deepEqual(await t.after(), []);
+    assert.deepEqual(await t.after(40), []);
+  }
+});
+
+test('a release without a name, and one that GitHub lists late', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me', { requested: ['dan', 'maya'] });
+  await t.after(0);
+  t.eventsAllowed = false;
+  t.unask(mine, 'dan', 'dan');
+  assert.deepEqual(await t.after(), ['dan is no longer a reviewer on your pull request']);
+  t.eventsAllowed = true;
+  mine.requested = [];
+  t.touch(mine);
+  assert.deepEqual(await t.after(), []); // The list and the events do not agree yet
+  const updated = mine.updated;
+  t.unask(mine, 'maya', 'maya');
+  mine.updated = updated;
+  assert.deepEqual(await t.after(), ['maya released the review of your pull request']);
+  assert.deepEqual(await t.after(), []);
+  assert.deepEqual(t.calls.map(call => call[1]), [304]);
+});
+
+test('a late review is not a release, and a review nobody explains is forgotten', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me', { requested: ['dan', 'maya'] });
+  await t.after(0);
+  mine.requested = [];
+  t.touch(mine);
+  assert.deepEqual(await t.after(), []);
+  t.review(mine, 'dan', 'APPROVED', false);
+  assert.deepEqual(await t.after(), ['dan approved your pull request']);
+  for (let i = 0; i < 6; i++) assert.deepEqual(await t.after(), []);
+  await t.after();
+  assert.deepEqual(t.calls.map(call => call[1]), [304]);
+});
+
+test('releasing your own review in the app is not news', async () => {
+  const t = setup({ follow: all });
+  const pull = t.open(1, 'noa', { requested: ['me'] });
+  await t.after(0);
+  t.eventsAllowed = false;
+  t.unask(pull, 'me', 'me');
+  t.watch.releasedReview('team/app', 1);
+  assert.deepEqual(await t.after(), []);
+});
+
+test('a review is still news when reading the events failed once', async () => {
+  const t = setup();
+  const mine = t.open(1, 'me', { requested: ['dan', 'maya'] });
+  await t.after(0);
+  t.review(mine, 'maya', 'APPROVED');
+  t.unask(mine, 'dan', 'dan');
+  t.fail = path => path.endsWith('/events') && new Response('{}', { status: 502 });
+  assert.deepEqual(await t.after(), []);
+  t.fail = null;
+  assert.deepEqual(await t.after(), ['maya approved your pull request', 'dan released the review of your pull request']);
+  assert.deepEqual(await t.after(40), []);
+});
+
+test('a late event list does not turn your own request into news', async () => {
+  for (const who of ['me', 'maya']) {
+    const t = setup();
+    const mine = t.open(1, 'me');
+    t.ask(mine, 'dan', 'dan'); // Took and released it before
+    t.time += MINUTE;
+    t.unask(mine, 'dan', 'dan');
+    await t.after(0);
+    t.ask(mine, who, 'dan');
+    const late = mine.events.pop();
+    assert.deepEqual(await t.after(), []);
+    mine.events.push(late);
+    assert.deepEqual(await t.after(), who === 'me' ? [] : ['maya asked dan to review your pull request']);
+    assert.deepEqual(await t.after(40), []);
+  }
+  // It never comes: say what is certainly true, once
+  const t = setup();
+  const mine = t.open(1, 'me');
+  await t.after(0);
+  mine.requested = ['dan'];
+  t.touch(mine);
+  const texts = [];
+  for (let i = 0; i < 8; i++) texts.push(...await t.after());
+  assert.deepEqual(texts, ['dan is now a reviewer on your pull request']);
+});
+
+test('without the events, a review that GitHub lists early is not a release', async () => {
+  const t = setup();
+  t.eventsAllowed = false;
+  const mine = t.open(1, 'me', { requested: ['dan'] });
+  await t.after(0);
+  t.review(mine, 'dan', 'APPROVED');
+  mine.requested = ['dan']; // Still on the list
+  assert.deepEqual(await t.after(), ['dan approved your pull request']);
+  mine.requested = [];
+  t.touch(mine);
+  assert.deepEqual(await t.after(), []);
 });

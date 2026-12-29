@@ -11,7 +11,7 @@ function clean(text, length = 120) {
 
 function headline({ kind, actor, author, reviewer }, me) {
   const whose = author === me ? 'your pull request' : actor && actor === author ? 'their own pull request' : `${author}'s pull request`;
-  const passive = { asked: `${reviewer === me ? 'You were' : `${reviewer} was`} asked to review ${whose}`, merged: `${whose} was merged`, closed: `${whose} was closed without merging` };
+  const passive = { asked: author === me ? `${reviewer} is now a reviewer on your pull request` : `${reviewer === me ? 'You were' : `${reviewer} was`} asked to review ${whose}`, released: `${reviewer === me ? 'You are' : `${reviewer} is`} no longer a reviewer on ${whose}`, merged: `${whose} was merged`, closed: `${whose} was closed without merging` };
   if (!actor && passive[kind]) return passive[kind];
   switch (kind) {
     case 'opened': return `${actor} opened a pull request`;
@@ -22,6 +22,7 @@ function headline({ kind, actor, author, reviewer }, me) {
     case 'changes': return `${actor} asked for changes on ${whose}`;
     case 'commented': return `${actor} commented on ${whose}`;
     case 'asked': return actor === reviewer ? `${actor} took the review of ${whose}` : `${actor} asked ${reviewer === me ? 'you' : reviewer} to review ${whose}`;
+    case 'released': return actor === reviewer ? `${actor} released the review of ${whose}` : `${actor} removed ${reviewer === me ? 'you' : reviewer} as a reviewer from ${whose}`;
     case 'merged': return `${actor} merged ${whose}`;
     case 'closed': return `${actor} closed ${whose} without merging`;
     default: return 'Something changed on GitHub';
@@ -31,6 +32,7 @@ function headline({ kind, actor, author, reviewer }, me) {
 const COUNTS = [
   [['opened', 'opened-asked', 'ready', 'ready-asked'], 'new pull request', 'new pull requests'],
   [['asked'], 'review request', 'review requests'],
+  [['released'], 'released review', 'released reviews'],
   [['approved'], 'approval', 'approvals'],
   [['changes'], 'request for changes', 'requests for changes'],
   [['commented'], 'review with comments', 'reviews with comments'],
@@ -42,7 +44,7 @@ const COUNTS = [
 function toNotifications({ events, summary, me }) {
   if (!summary) {
     return events.map(event => ({
-      title: clean(headline(event, me), 100).replace(/^./u, letter => event.actor ? letter : letter.toUpperCase()),
+      title: clean(headline(event, me), 100).replace(/^your /, 'Your '),
       body: `${clean(event.title)}\n#${event.number} in ${event.project}`,
       url: `https://github.com/${event.project}/pull/${event.number}`,
     }));

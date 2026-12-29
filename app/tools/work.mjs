@@ -53,11 +53,12 @@ const builder = 'node_modules/electron-builder/cli.js';
 if (command === 'start') run(electron, ['.']);
 if (command === 'test') {
   run('--test', ['test/github.test.js', 'test/team.test.js', 'test/updates.test.js', 'test/watch.test.js']);
+  run(electron, ['-r', './test/off-screen.js', 'test/sound.js']);
   // The second run starts with the data the first one left
   const data = process.env.CRM_TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'crmatcher-test-'));
-  run(electron, ['test/window.js']);
-  run(electron, ['test/restart.js']);
-  run(electron, ['test/background.js']);
+  run(electron, ['-r', './test/off-screen.js', 'test/window.js']);
+  run(electron, ['-r', './test/off-screen.js', 'test/restart.js']);
+  run(electron, ['-r', './test/off-screen.js', 'test/background.js']);
   fs.rmSync(data, { recursive: true, force: true, maxRetries: 5 });
 }
 if (command === 'dist') run(builder, ['--win', '--publish', 'never']);

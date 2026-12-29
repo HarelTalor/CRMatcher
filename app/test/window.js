@@ -90,7 +90,7 @@ const updater = Object.assign(new EventEmitter(), { checks: 0, answer: async () 
 async function main() {
   const win = await start({
     version: '1.2.3',
-    appId: 'io.github.hareltalor.crmatcher.check', autostart: fake.autostart, showNotification: item => fake.shown.push(item), updateDelay: 300,
+    appId: 'io.github.hareltalor.crmatcher.check', autostart: fake.autostart, showNotification: item => fake.shown.push(item), updateDelay: 300, isMuted: true, surpriseTest: { show() { fake.surprises = (fake.surprises || 0) + 1; }, longest: 0.6 }, pickSound: async () => fake.pick,
     clientId: 'Iv1.test', appSlug: 'crmatcher-test', fetch: fakeFetch, safeStorage,
     openExternal: url => fake.opened.push(url), copyText: async text => { if (fake.refuse === 'copy') throw new Error('no'); fake.copied = text; }, getUpdater: () => updater,
   });
@@ -171,8 +171,9 @@ async function main() {
   assert.equal(await js('document.getElementById("code").textContent'), 'WDJB-MJHT');
   assert.ok(await js('document.querySelector(".privacy").checkVisibility() && document.documentElement.scrollHeight <= innerHeight'), 'the code screen fits');
   await shot('2-code');
-  // Someone may be using this computer: only the focus changes made below count
-  await js(`for (const type of ["blur", "focus"]) window.addEventListener(type, event => { if (event.isTrusted) event.stopImmediatePropagation(); }, true)`);
+  // Someone may be using this computer: the page keeps its focus, so only the changes made below count
+  win.webContents.debugger.attach();
+  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   await click('copy-open');
   toast = 'document.getElementById("toast").checkVisibility({ visibilityProperty: true }) && document.getElementById("toast").textContent === "Copied code"';
   await until(toast);
@@ -246,7 +247,7 @@ async function main() {
     const zoom = document.querySelector('.zoom').getBoundingClientRect(), problems = [];
     if (document.documentElement.scrollWidth > innerWidth) problems.push('wider than the window: ' + document.documentElement.scrollWidth + ' > ' + innerWidth);
     if (zoom.left < 0 || zoom.right > innerWidth || zoom.bottom > innerHeight) problems.push('zoom buttons outside');
-    for (const e of document.querySelectorAll('.box, .button, .privacy, .code, .note, .title, .state, .act-note, #sign-in, .version, .version > *, .row-message, .ask, .role, .follow label, .follow label > *, .people li, .people li > *, .people label, #team p, .hint, .hint > *, .row-need, .row-need > *')) {
+    for (const e of document.querySelectorAll('.box, .button, .privacy, .code, .note, .title, .state, .act-note, #sign-in, .version, .version > *, .row-message, .ask, .role, .follow label, .follow label > *, .people li, .people li > *, .people label, #team p, .hint, .hint > *, .row-need, .row-need > *, .tab, .back, .screen-title h1')) {
       if (!e.checkVisibility()) continue;
       const r = e.getBoundingClientRect(), v = document.querySelector('.version').getBoundingClientRect();
       if (!e.closest('.version') && r.bottom > v.top + 0.5 && r.top < v.bottom - 0.5 && r.left < v.right && r.right > v.left) problems.push('over the version: ' + e.className + ' ' + (r.bottom - v.top));
@@ -312,7 +313,52 @@ async function main() {
   await until(`${shown('settings')} && document.querySelectorAll("#settings-projects input").length === 3`);
   assert.deepEqual(await js('["set-notifications", "set-start"].map(id => document.getElementById(id).checked)'), [true, true]);
   await shot('19-settings');
+  const list = () => js('[...document.getElementById("set-sound").options].map(option => option.text)');
+  assert.deepEqual([(await list()).slice(0, 3), (await list()).length], [['Windows default', 'No sound', 'Dun dun duuun'], 6]);
+  const chooseSound = id => js(`(() => { const box = document.getElementById('set-sound'); box.value = '${id}'; box.dispatchEvent(new Event('change')); })()`);
+  await chooseSound('none');
+  await until('document.getElementById("play-sound").disabled');
+  // Picking "Try me" starts and saves nothing. Play starts it, and then the list goes back.
+  const soundNow = () => js('Promise.all([document.getElementById("set-sound").value, github.getState().then(state => state.sound.chosen)])');
+  await chooseSound('try-me');
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.deepEqual([await soundNow(), fake.surprises], [['try-me', 'none'], undefined]);
+  await click('open-projects');
+  await click('open-settings');
+  assert.deepEqual(await soundNow(), ['none', 'none']);
+  assert.ok(await js('document.getElementById("play-sound").disabled'));
+  await chooseSound('default');
+  await until('!document.getElementById("play-sound").disabled');
+  const shownBefore = fake.shown.length;
+  await chooseSound('try-me');
+  await js('document.getElementById("play-sound").click(); document.getElementById("play-sound").click()');
+  await until('document.getElementById("set-sound").value === "default"');
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert.deepEqual([await soundNow(), fake.surprises, fake.shown.length], [['default', 'default'], 1, shownBefore]);
+  await chooseSound('none');
+  await until('document.getElementById("play-sound").disabled');
+  await chooseSound('stadium-horn');
+  await until('!document.getElementById("play-sound").disabled');
+  fake.pick = path.join(app.getPath('userData'), 'broken.mp3');
+  fs.writeFileSync(fake.pick, 'not a sound');
+  await click('pick-sound');
+  await until('document.getElementById("sound-error").textContent.startsWith("CRMatcher can\'t play this file")');
+  assert.equal(await js('document.getElementById("set-sound").value'), 'stadium-horn');
+  await checkLayouts('settings with a sound that does not play');
+  // A long name with odd characters is only text
+  fake.pick = path.join(app.getPath('userData'), 'שלום & a very long name for a sound that someone made at home.wav');
+  fs.copyFileSync(path.join(__dirname, '../src/ui/sounds/dun-dun-duuun.wav'), fake.pick);
+  await click('pick-sound');
+  await until('document.getElementById("set-sound").value === "own" && !document.getElementById("sound-error").textContent');
+  assert.equal((await list()).at(-1), 'שלום & a very long name for a sound that someone made at ho…');
+  await shot('30-own-sound');
   await checkLayouts('settings');
+  await js('document.querySelector("#board-screen .theme-button").click()');
+  await shot('31-notifications-other-mode');
+  await checkLayouts('settings in the other mode');
+  await js('document.querySelector("#board-screen .theme-button").click()');
+  await click('remove-sound');
+  await until('document.getElementById("set-sound").value === "default" && document.getElementById("remove-sound").hidden');
   await js('document.querySelectorAll("#settings-projects input")[1].click()');
   await until('!following[0].everything');
   await click('set-start');
@@ -397,7 +443,45 @@ async function main() {
   await until('document.querySelectorAll("#people li").length === 5');
   await shot('21-team');
   await checkLayouts('team');
-  // Closing keeps what was picked
+  // The arrow, Alt+Left, the other tabs and another project keep what was picked
+  const tab = () => js('[...document.querySelectorAll(".tab[aria-current=page]")].map(e => e.id).join()');
+  assert.equal(await tab(), 'open-team');
+  assert.equal(await js('document.getElementById("team-back").getAttribute("aria-label")'), 'Back to my-team/my-project');
+  const unsaved = async () => {
+    await until('document.getElementById("open-team").textContent === "Team (not saved)"');
+    await click('open-team');
+    await until('document.getElementById("team-status").textContent === "1 change is not saved yet."');
+    assert.equal((await people())[2], 'dan-l, Developer, Not saved, Junior, Senior [x]');
+  };
+  await click('team-back');
+  assert.ok(await js(shown('board')));
+  assert.equal(await tab(), 'open-projects');
+  await unsaved();
+  await js('window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true }))');
+  assert.ok(await js(shown('board')));
+  await unsaved();
+  await click('open-settings');
+  assert.deepEqual([await tab(), await js(`${shown('settings')} && !(${shown('team')})`)], ['open-settings', true]);
+  await shot('27-notifications-tab');
+  await checkLayouts('settings with a way back');
+  await click('settings-back');
+  assert.ok(await js(shown('board')));
+  await unsaved();
+  await click('open-projects');
+  await until('document.querySelector("#projects button[aria-current]")?.textContent === "my-team/my-project"');
+  assert.deepEqual([await tab(), await js(`${shown('picker')} && !(${shown('team')})`)], ['open-projects', true]);
+  await shot('28-projects-tab');
+  await checkLayouts('projects tab');
+  await js('[...document.querySelectorAll("#projects button")].find(e => e.textContent === "my-team/website").click()');
+  await until('!loading');
+  assert.ok(await js('!document.getElementById("open-team").textContent.includes("not saved")'));
+  await click('open-projects');
+  await until('document.querySelector("#projects button[aria-current]")?.textContent === "my-team/website"');
+  await js('[...document.querySelectorAll("#projects button")].find(e => e.textContent === "my-team/my-project").click()');
+  await until('!loading && document.querySelectorAll("#rows li").length === 5');
+  await unsaved();
+  await shot('29-team-tab');
+  // Closing keeps it too
   await click('team-close');
   assert.equal(await js('document.getElementById("open-team").textContent'), 'Team (not saved)');
   await click('open-team');
@@ -491,6 +575,12 @@ async function main() {
   assert.ok(await js(`!document.querySelector("#pull-199 button") && !(${shown('hint')}) && ${shown('note-levels')}`));
   await shot('25-junior');
   await checkLayouts('junior');
+  await click('open-settings');
+  assert.ok(await js(`${shown('open-projects')} && !(${shown('open-team')})`));
+  await shot('32-developer-tabs');
+  await checkLayouts('settings of a developer');
+  await js('window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true }))');
+  assert.ok(await js(shown('board')));
   // The levels changed after the board was drawn: nothing is sent, and the board follows
   fake.team = '{"version":1,"levels":{}}';
   const asked = fake.bodies.length;

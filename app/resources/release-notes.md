@@ -1,3 +1,5 @@
-Take review now adds you as a reviewer on GitHub, so your teammates see it too. Release takes you off again. Reviews you took in older versions were only notes on your computer and are gone, so take them again.
-Notifications: hear about new pull requests, review requests and reviews of your own pull requests. The app asks once if you want them. It then keeps running near the clock and starts with Windows.
-Admins on GitHub are team leaders in CRMatcher. They can hear about everything in their projects, and choose who is junior and who is senior under Team. The second review is then only for seniors.
+Notifications have sounds now: pick a horn, or use your own file, under Notifications. And try "Try me".
+You now hear when someone takes or releases the review of your pull request.
+Tabs at the top show where you are: Projects, Notifications and Team.
+An arrow next to the title of Notifications and Team takes you back to your project.
+Levels you picked under Team and did not save yet stay when you look at another project.

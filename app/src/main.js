@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, clipboard, net, Notification, safeStorage, shell } = require('electron');
+const { app, clipboard, dialog, net, Notification, safeStorage, shell } = require('electron');
 const { start } = require('./app');
 const config = require('./config');
 const { appId } = require('../package.json');
@@ -16,9 +16,9 @@ const autostart = {
 };
 
 const shown = new Set(); // Keeps notifications alive, so a click on one still works
-function showNotification({ title, body, onClick }) {
+function showNotification({ title, body, silent, onClick }) {
   if (!Notification.isSupported()) return;
-  const item = new Notification({ title, body });
+  const item = new Notification({ title, body, silent });
   shown.add(item);
   if (shown.size > 50) shown.delete(shown.values().next().value);
   item.on('click', () => { shown.delete(item); onClick(); });
@@ -38,6 +38,12 @@ start({
   autostart,
   showNotification,
   clearNotifications,
+  pickSound: async win => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: 'Choose a sound', properties: ['openFile'], filters: [{ name: 'Sounds', extensions: ['wav', 'mp3', 'ogg', 'm4a'] }],
+    });
+    return canceled ? null : filePaths[0];
+  },
   clientId: config.GITHUB_CLIENT_ID,
   appSlug: config.GITHUB_APP_SLUG,
   // no-store: raw answers hold more than the app shows, so they must not land in the disk cache

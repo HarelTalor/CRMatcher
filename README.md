@@ -16,7 +16,7 @@ The installer is not signed, so Windows may warn about an unknown publisher.
 - Yellow is waiting for review, purple is waiting for fixes, red is asked for changes, and green is approved.
 - **Take review** adds you as a reviewer on GitHub, so your team sees it. **Release** takes you off again.
 - **Junior or senior**: a team leader opens **Team** at the top, picks a level for each person and clicks **Save**. Then the second review is only for seniors, and the first is for everyone. Team leaders are always senior. Until someone saves levels, everyone can take both.
-- **Notifications**: after you sign in, the app asks once if you want them. You hear about new pull requests, review requests, and reviews of your own pull requests, but never about what you did yourself. CRMatcher then keeps running near the clock when you close the window, and starts with Windows. Change it any time under **Notifications** at the top.
+- **Notifications**: after you sign in, the app asks once if you want them. You hear about new pull requests, review requests, and your own pull requests (who takes or releases the review, and what they say), but never about what you did yourself. Pick a **Sound** there too: Windows' own, a funny one, or your own file. CRMatcher then keeps running near the clock when you close the window, and starts with Windows. Change it any time under **Notifications** at the top.
 - **Team leader or developer**: whoever is admin of a project on GitHub is its team leader in the app, and can hear about everything in it.
 - Dark mode is at the top, and zoom is in the bottom corner.
 

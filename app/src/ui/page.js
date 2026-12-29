@@ -386,7 +386,7 @@ function drawFollowing() {
   }));
   draw('ask-projects', 'ask-error');
   draw('settings-projects', 'settings-error');
-  $('ask-what').textContent = 'You hear about new pull requests, review requests, and reviews of your own pull requests in the ticked projects.'
+  $('ask-what').textContent = 'In the ticked projects, you hear about new pull requests, review requests, and your own pull requests: who takes or releases the review, and what they say.'
     + (following.some(item => item.role === 'admin') ? ' Where you are a team leader, you hear about everything.' : '');
 }
 
@@ -395,8 +395,38 @@ function showNotifications(state) {
   $('set-notifications').checked = notifications === true;
   $('set-start').checked = notifications === true && state.startWithWindows;
   $('set-start').disabled = notifications !== true;
+  showSound(state.sound);
   showAsk();
 }
+
+let soundState = null;
+let isTryMe = false; // Picked in the list, but never saved: it only starts with Play
+
+// The list: Windows' own sound, none, the funny ones, Try me, and the person's own
+function showSound(sound) {
+  soundState = sound;
+  const { chosen, funny, own } = sound;
+  const option = ({ id, name }) => el('option', { value: id }, name);
+  $('set-sound').replaceChildren(option({ id: 'default', name: 'Windows default' }), option({ id: 'none', name: 'No sound' }),
+    ...funny.map(option), option({ id: 'try-me', name: 'Try me' }), ...(own ? [option({ id: 'own', name: own })] : []));
+  $('set-sound').value = isTryMe ? 'try-me' : chosen;
+  $('set-sound').disabled = $('pick-sound').disabled = notifications !== true;
+  $('play-sound').disabled = notifications !== true || (chosen === 'none' && !isTryMe);
+  $('remove-sound').hidden = !own;
+}
+
+const useSound = action => async () => {
+  $('sound-error').textContent = '';
+  try {
+    const state = await action();
+    isTryMe = false; // Not earlier: a second click on Play must not play the saved sound
+    if (state?.sound) showNotifications(state);
+  } catch (error) {
+    isTryMe = false;
+    try { showNotifications(await github.getState()); } catch {} // The list shows what is really chosen
+    $('sound-error').textContent = error.message;
+  }
+};
 
 // Asked once, after signing in. The list of projects has to be there first.
 function showAsk() {
@@ -416,20 +446,40 @@ async function loadFollowing() {
   }
 }
 
+// ---------- Screens and tabs ----------
+
+const TABS = { 'open-projects': ['picker', 'board'], 'open-settings': ['settings'], 'open-team': ['team'] };
+
+// Shows one screen (or none, with null) and marks its tab
+function showScreen(name) {
+  if (isTryMe) { // Not kept
+    isTryMe = false;
+    showSound(soundState);
+  }
+  for (const [tab, screens] of Object.entries(TABS)) {
+    for (const id of screens) $(id).hidden = id !== name;
+    if (screens.includes(name)) $(tab).setAttribute('aria-current', 'page');
+    else $(tab).removeAttribute('aria-current');
+  }
+  for (const id of ['settings-back', 'team-back']) {
+    $(id).hidden = !project;
+    $(id).title = `Back to ${project}`;
+    $(id).setAttribute('aria-label', $(id).title);
+  }
+}
+
 function openSettings() {
-  $('picker').hidden = $('board').hidden = $('team').hidden = true;
-  $('settings').hidden = false;
-  $('settings-error').textContent = '';
+  showScreen('settings');
+  $('settings-error').textContent = $('sound-error').textContent = '';
   showAsk();
   $('set-notifications').focus();
   loadFollowing();
 }
 
 function closeSettings() {
-  $('settings').hidden = true;
-  showAsk();
-  if (project) $('board').hidden = false;
+  if (project) showScreen('board');
   else openPicker();
+  showAsk();
   $('open-settings').focus();
 }
 
@@ -446,7 +496,8 @@ const choose = (action, box) => async () => {
 
 const TEAM_PATH = 'crmatcher-database/team.json';
 let people = null;         // { project, status, problem, people: [{ login, avatar, role, level, unsaved }] }
-const picks = new Map();   // What was picked and not saved yet: username -> level
+let picks = new Map();     // What was picked and not saved yet: username -> level
+const otherPicks = new Map(); // The same for the projects that are not open: project -> picks
 let teamRun = 0;           // Goes up with every look at the people, so late answers are ignored
 let savingTeam = false;
 let saveProblem = '';      // Why the last save failed. Stays until the next save or choice.
@@ -472,7 +523,7 @@ function forgetTeam() {
   team = people = null;
   toGitHub = false;
   saveProblem = '';
-  picks.clear();
+  picks = new Map();
   $('people').replaceChildren();
   $('team-problem').hidden = $('team-replace').hidden = true;
   $('team-error').textContent = '';
@@ -542,8 +593,8 @@ async function loadPeople() {
 }
 
 function openTeam() {
-  $('picker').hidden = $('board').hidden = $('settings').hidden = $('team-replace').hidden = true;
-  $('team').hidden = false;
+  showScreen('team');
+  $('team-replace').hidden = true;
   $('team-path').textContent = `${TEAM_PATH} in ${project}`;
   $('people-link').href = `https://github.com/${project}/settings/access`;
   showAsk();
@@ -553,8 +604,7 @@ function openTeam() {
 }
 
 function closeTeam() {
-  $('team').hidden = true;
-  $('board').hidden = false;
+  showScreen('board');
   showAsk();
   $('open-team').focus();
 }
@@ -563,6 +613,7 @@ async function saveTeam(replace = false) {
   if (savingTeam || !people) return;
   const current = ++teamRun; // A look that is still on its way is older than what comes back
   const sent = new Map(picks);
+  const name = project;
   savingTeam = true;
   $('team-error').textContent = saveProblem = '';
   $('team-replace').hidden = true;
@@ -574,13 +625,12 @@ async function saveTeam(replace = false) {
     result = { saved: false, message: error.message };
   }
   savingTeam = false;
+  const left = name === project ? picks : otherPicks.get(name);
+  if (result.saved && left) for (const [login, level] of sent) if (left.get(login) === level) left.delete(login);
   if (current !== teamRun) { // Another project by now
     showTeamStatus();
     if (!$('team').hidden) loadPeople();
     return;
-  }
-  if (result.saved) {
-    for (const [login, level] of sent) if (picks.get(login) === level) picks.delete(login);
   }
   if (result.roster) people = result.roster;
   setTeam(result.team);
@@ -613,6 +663,7 @@ function forget() {
   following = [];
   loading = false;
   forgetTeam();
+  otherPicks.clear();
   changing.clear();
   messages.clear();
 }
@@ -634,8 +685,8 @@ async function openSignedIn() {
   const current = visit;
   $('connect-screen').hidden = true;
   $('board-screen').hidden = false;
-  $('picker').hidden = $('board').hidden = $('settings').hidden = $('team').hidden = $('ask').hidden = $('my-role').hidden = true;
-  $('open-settings').hidden = $('open-team').hidden = $('hint').hidden = true;
+  showScreen(null);
+  $('ask').hidden = $('my-role').hidden = $('tabs').hidden = $('open-team').hidden = $('hint').hidden = true;
   $('my-name').textContent = '';
   setAvatar($('my-avatar'), null);
   try {
@@ -645,7 +696,7 @@ async function openSignedIn() {
   } catch (error) {
     if (current !== visit) return;
     // Offline at start: stay signed in and offer to try again
-    $('board').hidden = false;
+    showScreen('board');
     $('project-link').textContent = 'CRMatcher';
     $('project-link').removeAttribute('href');
     $('change-project').hidden = true;
@@ -659,7 +710,7 @@ async function openSignedIn() {
   }
   $('my-name').textContent = me.name;
   setAvatar($('my-avatar'), me.avatar);
-  $('open-settings').hidden = false;
+  $('tabs').hidden = false;
   loadFollowing();
   const saved = readJSON(PROJECT_KEY);
   if (typeof saved === 'string' && saved) openBoard(saved);
@@ -668,14 +719,17 @@ async function openSignedIn() {
 
 function openBoard(name) {
   if (name !== project) {
+    if (picks.size) otherPicks.set(project, picks);
     project = name;
     localStorage.setItem(PROJECT_KEY, JSON.stringify(name));
     pulls = [];
     checkedAt = null;
     forgetTeam();
+    picks = otherPicks.get(name) || picks;
+    otherPicks.delete(name);
   }
-  $('picker').hidden = $('settings').hidden = $('team').hidden = true;
-  $('board').hidden = false;
+  showScreen('board');
+  showAsk();
   $('change-project').hidden = false;
   render();
   load();
@@ -683,8 +737,8 @@ function openBoard(name) {
 
 async function openPicker() {
   const current = visit;
-  $('board').hidden = true;
-  $('picker').hidden = false;
+  showScreen('picker');
+  showAsk();
   $('picker-cancel').hidden = !project;
   $('picker-error').textContent = '';
   $('no-projects').hidden = true;
@@ -845,15 +899,20 @@ $('sign-out').addEventListener('click', async () => {
 $('refresh').addEventListener('click', () => { if (me) load(); else openSignedIn(); });
 $('change-project').addEventListener('click', openPicker);
 $('picker-reload').addEventListener('click', openPicker);
-$('picker-cancel').addEventListener('click', () => {
-  $('picker').hidden = true;
-  $('board').hidden = false;
-});
+$('picker-cancel').addEventListener('click', () => showScreen('board'));
+$('open-projects').addEventListener('click', () => { if ($('picker').hidden) openPicker(); });
 $('open-settings').addEventListener('click', () => { if ($('settings').hidden) openSettings(); });
-$('settings-close').addEventListener('click', closeSettings);
+for (const id of ['settings-close', 'settings-back']) $(id).addEventListener('click', closeSettings);
 $('open-team').addEventListener('click', () => { if ($('team').hidden) openTeam(); });
 $('hint-team').addEventListener('click', openTeam);
-$('team-close').addEventListener('click', closeTeam);
+for (const id of ['team-close', 'team-back']) $(id).addEventListener('click', closeTeam);
+window.addEventListener('keydown', event => {
+  if (event.key !== 'ArrowLeft' || !event.altKey || event.ctrlKey || event.shiftKey) return;
+  const back = ['settings-back', 'team-back'].map($).find(button => button.checkVisibility());
+  if (!back) return;
+  event.preventDefault();
+  back.click();
+});
 $('team-save').addEventListener('click', () => saveTeam());
 $('replace-yes').addEventListener('click', () => saveTeam(true));
 $('replace-no').addEventListener('click', () => {
@@ -862,6 +921,17 @@ $('replace-no').addEventListener('click', () => {
 });
 $('people-link').addEventListener('click', () => { toGitHub = true; });
 $('set-notifications').addEventListener('change', choose(github.setNotifications, $('set-notifications')));
+const setSound = useSound(() => github.setSound($('set-sound').value));
+$('set-sound').addEventListener('change', () => {
+  if ($('set-sound').value !== 'try-me') return setSound();
+  isTryMe = true;
+  $('sound-error').textContent = '';
+  showSound(soundState);
+});
+const playSound = useSound(github.playSound), tryMe = useSound(github.tryMe);
+$('play-sound').addEventListener('click', () => (isTryMe ? tryMe : playSound)());
+$('pick-sound').addEventListener('click', useSound(github.pickSound));
+$('remove-sound').addEventListener('click', () => { useSound(github.removeSound)(); $('set-sound').focus(); });
 $('set-start').addEventListener('change', choose(github.setStartWithWindows, $('set-start')));
 const answerAsk = on => () => github.setNotifications(on).then(showNotifications, error => showNotice(error.message));
 $('ask-on').addEventListener('click', answerAsk(true));

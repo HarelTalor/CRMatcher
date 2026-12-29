@@ -11,6 +11,7 @@ const FULL_EVERY = 30 * MINUTE;  // Read all reviews again, in case GitHub's "up
 const LONG_AGO = 10 * MINUTE;    // After a longer gap (sleep, offline, closed) everything becomes one summary
 const OVERLAP = 10 * MINUTE;     // GitHub's lists can be a little behind
 const MAX_AT_ONCE = 3;
+const FORMAT = 2;                // Since 1.0.6 the reviewers of your own pull requests are remembered too
 const REVIEWS = { APPROVED: 'approved', CHANGES_REQUESTED: 'changes', COMMENTED: 'commented' };
 
 const time = text => Date.parse(text) || 0;
@@ -44,7 +45,7 @@ function createMemory(file) {
 // notify: receives { me, events, summary }. summary is true when they belong in one notification.
 // checkTeam: also runs with every check, for the levels of the project on the board
 function createWatch({ github, memory, getFollowed, notify, checkTeam = async () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  let saved = null;        // { login, projects: { name: { everything, since, checkedAt, fullAt, pulls } } }
+  let saved = null;        // { login, projects: { name: { everything, format, since, checkedAt, fullAt, pulls } } }
   let tags = new Map();    // GitHub's ETags. An unchanged answer does not count against the limit.
   let pausedUntil = new Map(); // Projects that could not be read
   let timer = null;
@@ -67,11 +68,13 @@ function createWatch({ github, memory, getFollowed, notify, checkTeam = async ()
       open: item.open,
       closedAt: item.closedAt || undefined,
       draft: item.draft || undefined,
-      asked: everything ? item.requested : item.requested.filter(login => login === me),
+      asked: item.requested.filter(login => wantsAsk(item, login, everything, me)),
       reviews,
     };
   }
 
+  // Who was asked for a review matters to that person, to the author, and with "everything"
+  const wantsAsk = (item, login, everything, me) => everything || login === me || item.author === me;
   const wantsReviews = (item, everything, me) => item.open && (everything || item.author === me);
 
   // The first look only remembers what is there
@@ -84,7 +87,7 @@ function createWatch({ github, memory, getFollowed, notify, checkTeam = async ()
       const reviews = wantsReviews(item, everything, me) ? (await github.getReviewIds(name, item.number)).reviews.map(review => review.id) : undefined;
       pulls[item.number] = remember(item, everything, me, reviews);
     }
-    return { tag: recent.tag, look: { everything, since: newest([...items.values()], ''), checkedAt: now(), fullAt: now(), pulls } };
+    return { tag: recent.tag, look: { everything, format: FORMAT, since: newest([...items.values()], ''), checkedAt: now(), fullAt: now(), pulls } };
   }
 
   const newest = (items, since) => items.reduce((last, item) => time(item.updatedAt) > time(last) ? item.updatedAt : last, since);
@@ -95,7 +98,7 @@ function createWatch({ github, memory, getFollowed, notify, checkTeam = async ()
       const events = await github.getActors(name, item.number);
       return (kind, reviewer) => events.filter(entry => entry.event === kind && (!reviewer || entry.reviewer === reviewer)).at(-1) || null;
     } catch (error) {
-      if (!error.limited && (error.status === 403 || error.status === 404)) return () => null;
+      if (!error.limited && (error.status === 403 || error.status === 404)) return Object.assign(() => null, { refused: true });
       throw error;
     }
   }
@@ -110,6 +113,10 @@ function createWatch({ github, memory, getFollowed, notify, checkTeam = async ()
     const isNew = !old && recent(item.createdAt);
     const wasTold = !!old && (old.told || !old.draft);
     let askedAt = old?.askedAt;
+    const undecided = []; // People GitHub's lists do not agree about yet. The next checks look again.
+    const waiting = [];
+    const waitingFrom = old?.waitingFrom ?? old?.updated;
+    let tag;
     const events = [];
     const add = (kind, actor, more) => {
       if (actor !== me) events.push({ kind, actor, project: name, number: item.number, title: item.title, author: item.author, ...more });
@@ -133,23 +140,36 @@ function createWatch({ github, memory, getFollowed, notify, checkTeam = async ()
         add(kind, item.author);
         if (ask) add('asked', ask.actor, { reviewer: me });
       }
-    } else if (isReady && (old || isNew)) {
-      for (const login of item.requested.filter(login => login === me || everything)) {
+    } else if ((isReady || (item.open && item.author === me)) && (old || isNew)) {
+      for (const login of item.requested.filter(login => wantsAsk(item, login, everything, me))) {
         const known = !!old?.asked.includes(login);
         if (known && item.updatedAt === old.updated) continue;
         const before = Math.max(time(old?.updated), time(old?.askedAt));
         const ask = await findAsk(login);
         // Still on the list: asked again only if there is a newer request
-        if (!known || time(ask.at) > before) add('asked', ask.actor, { reviewer: login });
+        // An older version did not remember reviewers here, so then only a newer request counts too
+        const isUnsure = !!old && item.author === me && look.format !== FORMAT;
+        if (known || isUnsure) {
+          if (time(ask.at) > before) add('asked', ask.actor, { reviewer: login });
+          continue;
+        }
+        // The event list can be late. An older request must not be taken for this one.
+        const removed = await findLast('review_request_removed', login);
+        const isLate = !history.refused && (!ask.at || time(ask.at) < time(waitingFrom) || time(removed?.at) > time(ask.at));
+        if (!isLate || ask.actor === me) add('asked', ask.actor, { reviewer: login });
+        else if (now() - time(item.updatedAt) < OVERLAP) waiting.push(login);
+        else add('asked', null, { reviewer: login });
       }
     }
 
     // Also when it was closed since the last look: the review may have come just before
+    const reviewers = new Set(); // Who submitted a review since the last look
     let reviews = old?.reviews || (isNew ? [] : undefined); // undefined: never read, so only remember what is there
     if ((everything || item.author === me) && (item.open || old?.open || isNew)) {
       const answer = await github.getReviewIds(name, item.number, reviews && tags.get(path));
       if (answer) {
         const fresh = answer.reviews.filter(review => review.state !== 'PENDING' && !reviews?.includes(review.id));
+        for (const review of fresh) reviewers.add(review.login);
         // Several comments by one person at once are one piece of news
         const seen = new Set();
         for (const review of reviews ? fresh : []) {
@@ -159,7 +179,19 @@ function createWatch({ github, memory, getFollowed, notify, checkTeam = async ()
           add(kind, review.login);
         }
         reviews = [...reviews || [], ...fresh.map(review => review.id)];
-        tags.set(path, answer.tag);
+        tag = answer.tag;
+      }
+    }
+
+    // Someone who was asked is not on the list any more. GitHub also takes people off when they submit a review,
+    // which is its own news.
+    if (old && item.open && (item.author === me || (everything && isReady && !announce))) {
+      for (const login of old.asked.filter(login => !item.requested.includes(login) && !reviewers.has(login))) {
+        const removed = await findLast('review_request_removed', login);
+        const ask = await findLast('review_requested', login);
+        if (removed && time(removed.at) >= time(ask?.at)) add('released', removed.actor, { reviewer: login });
+        else if (history.refused && old.reviews && !old.reviewed?.includes(login)) add('released', null, { reviewer: login });
+        else if (now() - time(item.updatedAt) < OVERLAP) undecided.push(login);
       }
     }
 
@@ -168,7 +200,12 @@ function createWatch({ github, memory, getFollowed, notify, checkTeam = async ()
       add(kind, (await findLast(kind))?.actor || null);
     }
     const pull = { ...remember(item, everything, me, reviews), told: wasTold || announce || undefined, askedAt };
-    return { events, pull };
+    pull.asked = [...pull.asked.filter(login => !waiting.includes(login)), ...undecided];
+    if (waiting.length) pull.waitingFrom = waitingFrom || '';
+    // Reviewed, but still on the list of asked people: leaving it later is not a release
+    const reviewed = [...old?.reviewed || [], ...reviewers].filter(login => item.requested.includes(login));
+    if (reviewed.length && (everything || item.author === me)) pull.reviewed = [...new Set(reviewed)];
+    return { events, pull, tag, undecided: undecided.length + waiting.length > 0 };
   }
 
   async function checkProject({ project: name, everything }, me, current, events) {
@@ -196,7 +233,7 @@ function createWatch({ github, memory, getFollowed, notify, checkTeam = async ()
 
   // view is look with the "everything" to use now. Changes go into look.
   async function compareProject(name, view, look, me, isCurrent, events) {
-    const full = now() - look.fullAt >= FULL_EVERY;
+    const full = now() - look.fullAt >= FULL_EVERY || look.format !== FORMAT;
     const answer = await github.getActivity(name, { tag: tags.get(name), until: time(look.since) - OVERLAP });
     const listed = answer?.items || [];
     // GitHub's times are whole seconds, so also compare the rest
@@ -210,16 +247,21 @@ function createWatch({ github, memory, getFollowed, notify, checkTeam = async ()
       if (!other || time(item.updatedAt) > time(other.updatedAt)) work.set(item.number, item);
     }
 
+    let isUndecided = false;
     for (const item of [...work.values()].sort((a, b) => a.number - b.number)) {
       const result = await compare(name, view, item, me);
       if (!isCurrent()) return;
       events.push(...result.events);
       look.pulls[item.number] = result.pull;
+      if (result.tag) tags.set(`${name}#${item.number}`, result.tag); // Not earlier: after an error the reviews are needed again
+      isUndecided ||= result.undecided;
     }
     // Only now is this look complete. After an error the next check reads the same list again.
     look.since = newest(listed, look.since);
+    look.format = FORMAT;
     if (full) look.fullAt = now();
-    if (answer) tags.set(name, answer.tag);
+    if (isUndecided) tags.delete(name); // So the next check gets the list again
+    else if (answer) tags.set(name, answer.tag);
     for (const [number, pull] of Object.entries(look.pulls)) {
       if (pull.open || time(pull.updated) >= time(look.since) - OVERLAP) continue;
       delete look.pulls[number];
@@ -318,6 +360,11 @@ function createWatch({ github, memory, getFollowed, notify, checkTeam = async ()
       own.add(`${name}#${number}`);
       const pull = saved?.projects[name]?.pulls[number];
       if (pull && !pull.asked.includes(saved.login)) pull.asked.push(saved.login);
+    },
+    releasedReview(name, number) {
+      own.delete(`${name}#${number}`);
+      const pull = saved?.projects[name]?.pulls[number];
+      if (pull) pull.asked = pull.asked.filter(login => login !== saved.login);
     },
   };
 }

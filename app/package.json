@@ -1,7 +1,7 @@
 {
   "name": "crmatcher",
   "productName": "CRMatcher",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "private": true,
   "description": "Shows who is reviewing each open pull request of a GitHub project",
   "author": "HarelTalor",

@@ -368,3 +368,20 @@ body { display: flex; flex-direction: column; min-height: 100vh; }
   .follow { padding-inline: 0; }
   .follow label + label, .follow li > p { margin-inline-start: 0; }
 }
+
+/* The tabs, and the way back to the project */
+.tabs { display: flex; flex-wrap: wrap; gap: 0.3rem 0.6rem; margin-bottom: 1.5rem; }
+.tab {
+  min-height: 2.5rem; padding: 0.2rem 1rem; border: 0; border-bottom: var(--stroke) solid transparent;
+  border-radius: 12px 16px 3px 5px; background: none; font-weight: 600;
+}
+.tab:hover { border-color: var(--faint); }
+.tab[aria-current] { border-color: var(--ink); background: var(--blue-soft); font-weight: 700; }
+.screen-title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.9rem; }
+.back { flex: none; display: grid; place-items: center; width: 2.75rem; padding: 0; }
+.back svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 21rem) { .tab { padding-inline: 0.6rem; } .screen-title { gap: 0.6rem; } .back { padding: 0; } }
+.sound { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.9rem; margin-block: 0.6rem; }
+.sound select { max-width: 100%; min-width: 0; color: inherit; font-family: inherit; text-overflow: ellipsis; }
+.sound :disabled { opacity: 0.55; cursor: default; }
+.sound ~ .small { max-width: 36rem; margin-bottom: 0.8rem; font-size: 0.95rem; }

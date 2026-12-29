@@ -69,12 +69,15 @@
         <img id="my-avatar" class="avatar" alt="" hidden>
         <span id="my-name" dir="auto"></span>
         <span id="my-role" class="role" hidden></span>
-        <button id="open-settings" class="text-button" type="button">Notifications</button>
-        <button id="open-team" class="text-button" type="button" hidden>Team</button>
         <button id="sign-out" class="text-button" type="button">Sign out</button>
         <button class="button theme-button" type="button"></button>
       </div>
     </header>
+    <nav id="tabs" class="tabs" aria-label="Screens" hidden>
+      <button id="open-projects" class="tab" type="button">Projects</button>
+      <button id="open-settings" class="tab" type="button">Notifications</button>
+      <button id="open-team" class="tab" type="button" hidden>Team</button>
+    </nav>
 
     <p id="unsaved" class="quiet" hidden>Windows could not encrypt your sign-in, so it is not saved. You will sign in again next time.</p>
 
@@ -91,13 +94,26 @@
     </section>
 
     <main id="settings" class="picker" hidden>
-      <h1>Notifications</h1>
-      <p class="quiet">You hear about new pull requests, review requests, and reviews of your own pull requests. Never about what you did yourself.</p>
+      <div class="screen-title">
+        <button id="settings-back" class="button back" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5 4 12M11 4.5 3.5 12l8 7.5"/></svg></button>
+        <h1>Notifications</h1>
+      </div>
+      <p class="quiet">You hear about new pull requests, review requests, and your own pull requests: who takes or releases the review, and what they say. Never about what you did yourself.</p>
       <ul class="follow">
         <li><label><input id="set-notifications" type="checkbox"> <span>Notifications</span></label>
           <p class="quiet">CRMatcher keeps running near the clock when you close the window.</p></li>
         <li><label><input id="set-start" type="checkbox"> <span>Start with Windows</span></label></li>
       </ul>
+      <h2 id="sound-title">Sound</h2>
+      <div class="sound">
+        <select id="set-sound" class="button" aria-labelledby="sound-title"></select>
+        <button id="play-sound" class="button" type="button">Play</button>
+        <button id="pick-sound" class="text-button" type="button">Choose my own sound</button>
+        <button id="remove-sound" class="text-button" type="button">Remove my sound</button>
+      </div>
+      <p class="quiet small">Your own sound: wav, mp3, ogg or m4a, up to 10 MB. It plays for 5 seconds at most and stays on this computer. Funny sounds and your own also play while Windows' Do not disturb is on.</p>
+      <p class="quiet small">Try me uses YouTube, and only when you press Play. Then you agree to <a href="https://www.youtube.com/t/terms">YouTube's Terms of Service</a>. CRMatcher tells YouTube nothing about you, but YouTube sees your internet address: <a href="https://policies.google.com/privacy">Google's Privacy Policy</a>.</p>
+      <p id="sound-error" class="error" role="alert"></p>
       <h2>Projects</h2>
       <ul id="settings-projects" class="follow"></ul>
       <p id="settings-error" class="error" role="alert"></p>
@@ -105,7 +121,10 @@
     </main>
 
     <main id="team" class="picker" hidden>
-      <h1>Team</h1>
+      <div class="screen-title">
+        <button id="team-back" class="button back" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5 4 12M11 4.5 3.5 12l8 7.5"/></svg></button>
+        <h1>Team</h1>
+      </div>
       <p class="quiet">Juniors can take the first review. Seniors can take both. Save writes the levels to <span id="team-path"></span>, where everyone who can see the project can see them.</p>
       <p id="team-problem" class="notice" hidden></p>
       <ul id="people" class="people"></ul>
