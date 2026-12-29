@@ -1,11 +1,12 @@
 {
   "name": "crmatcher",
   "productName": "CRMatcher",
-  "version": "1.0.2",
+  "version": "1.0.5",
   "private": true,
   "description": "Shows who is reviewing each open pull request of a GitHub project",
   "author": "HarelTalor",
   "main": "src/main.js",
+  "appId": "io.github.hareltalor.crmatcher",
   "scripts": {
     "start": "node tools/work.mjs start",
     "test": "node tools/work.mjs test",

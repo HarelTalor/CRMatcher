@@ -162,6 +162,8 @@ button.box:hover { border-style: solid; border-color: var(--ink); background: va
 .name { font-size: 1.15rem; font-weight: 700; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .state { font-size: 0.95rem; line-height: 1.4; }
 .state .text-button { font-size: inherit; color: inherit; }
+.row-message { grid-column: 1 / -1; margin-top: 0.5rem; padding: 0.4rem 0.9rem; border: var(--thin) solid var(--ink); border-radius: 5px 12px 4px 14px; background: var(--red-soft); font-size: 0.95rem; }
+[aria-disabled="true"] { cursor: progress; }
 .which { display: none; font-size: 0.85rem; color: var(--quiet); font-weight: 400; }
 .mine .which, .approved .which, .changes .which, .waiting .which, .fixes .which { color: inherit; }
 
@@ -249,13 +251,14 @@ a.button { display: inline-flex; align-items: center; text-decoration: none; }
 }
 .privacy h2 { font-size: 1.2rem; font-weight: 700; line-height: 1.35; }
 .privacy ul { margin-block: 0.4rem; padding-inline-start: 1.25rem; }
+.privacy .small { margin-top: 0.4rem; font-size: 0.95rem; }
 .privacy strong { font-weight: 700; }
 .connect .chain { margin-block: 1.75rem; }
 .act-note { max-width: 36rem; }
 /* While the code is showing, the example makes room, so everything fits without scrolling */
 .connect:has(#code-panel:not([hidden])) :is(.chain, .lead) { display: none; }
 .connect:has(#code-panel:not([hidden])) h1 { margin-top: 0.5rem; }
-.connect:has(#code-panel:not([hidden])) .privacy { margin-top: 1.75rem; }
+.connect:has(#code-panel:not([hidden])) .privacy { margin-block: 0.8rem 1.1rem; }
 
 body { display: flex; flex-direction: column; min-height: 100vh; }
 .connect, .picker { padding-bottom: 0; }
@@ -314,4 +317,54 @@ body { display: flex; flex-direction: column; min-height: 100vh; }
 @media (max-width: 21rem) {
   .toast { padding: 0.25rem 0.7rem; font-size: 0.85rem; line-height: 1.25; }
   .connect:has(#code-panel:not([hidden])) { padding-bottom: 5rem; }
+}
+
+/* Juniors and seniors: the Team screen, and the texts on the board */
+.people { display: grid; gap: 0.8rem; margin-block: 1.5rem; list-style: none; }
+.people li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; padding: 0.5rem 1.15rem;
+  border: var(--stroke) solid var(--ink); border-radius: 5px 12px 4px 14px;
+}
+.people .who { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; font-weight: 700; }
+.people .levels { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; margin-inline-start: auto; }
+.people label { display: flex; align-items: center; gap: 0.4rem; cursor: pointer; }
+.people input { flex: none; width: 1.1rem; height: 1.1rem; accent-color: var(--blue); }
+.people .changed { color: var(--blue); font-size: 0.95rem; }
+#team .notice { margin: 1rem 0 0; overflow-wrap: anywhere; }
+#team-error { overflow-wrap: anywhere; }
+#team .ask { margin-block: 1rem; }
+#team-path { overflow-wrap: anywhere; }
+#people-link { color: var(--blue); }
+#team-status { min-height: 1.4em; margin-top: 0.8rem; }
+.hint {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 1rem; margin-bottom: 1.5rem; padding: 0.5rem 1.15rem;
+  border: var(--thin) dashed var(--faint); border-radius: 5px 12px 4px 14px; overflow-wrap: anywhere;
+}
+.row-need { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.8rem; margin-top: 0.4rem; padding-inline: 0.3rem; font-size: 0.95rem; }
+.row-need .text-button { font-weight: 700; }
+@media (max-width: 21rem) {
+  .people li { padding: 0.5rem 0.7rem; }
+  .people .levels { margin-inline-start: 0; }
+}
+
+/* Notifications: the question on the board, and the settings */
+.role { padding: 0 0.6rem; border: 2px solid var(--ink); border-radius: 8px 12px 7px 11px; font-size: 0.85rem; }
+.ask {
+  margin-bottom: 1.5rem; padding: 0.9rem 1.35rem;
+  border: var(--stroke) solid var(--ink); border-radius: 12px 30px 26px 14px; background: var(--blue-soft);
+}
+.ask h2, .picker h2 { font-size: 1.2rem; font-weight: 700; }
+.follow { display: grid; gap: 0.6rem; margin-block: 0.9rem; padding: 0.3rem; list-style: none; }
+.ask .follow { max-height: 14rem; overflow-y: auto; }
+.follow label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.6rem; cursor: pointer; }
+.follow label > span:first-of-type { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 2rem); overflow-wrap: anywhere; font-weight: 600; }
+.follow label + label, .follow li > p { margin: 0.2rem 0 0 1.8rem; font-size: 0.95rem; }
+.follow label + label > span:first-of-type { font-weight: 400; }
+.follow input { flex: none; width: 1.1rem; height: 1.1rem; accent-color: var(--blue); translate: 0 0.15rem; }
+.picker .actions { margin-top: 1rem; }
+.ask h2, .ask p { overflow-wrap: anywhere; }
+@media (max-width: 21rem) {
+  .ask { padding: 0.6rem 0.7rem; }
+  .follow { padding-inline: 0; }
+  .follow label + label, .follow li > p { margin-inline-start: 0; }
 }

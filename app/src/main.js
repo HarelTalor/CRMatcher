@@ -1,11 +1,43 @@
 'use strict';
 
-const { app, clipboard, net, safeStorage, shell } = require('electron');
+const { app, clipboard, net, Notification, safeStorage, shell } = require('electron');
 const { start } = require('./app');
 const config = require('./config');
+const { appId } = require('../package.json');
+
+// The start with Windows. The installer removes the same entry when someone uninstalls the app.
+const name = app.getName();
+const autostart = {
+  has: () => !app.isPackaged || app.getLoginItemSettings().launchItems.some(item => item.name === name),
+  // Not compared with openAtLogin first: that looks under the app ID instead of this name
+  set(on) {
+    if (app.isPackaged) app.setLoginItemSettings({ name, path: process.execPath, args: ['--hidden'], openAtLogin: on });
+  },
+};
+
+const shown = new Set(); // Keeps notifications alive, so a click on one still works
+function showNotification({ title, body, onClick }) {
+  if (!Notification.isSupported()) return;
+  const item = new Notification({ title, body });
+  shown.add(item);
+  if (shown.size > 50) shown.delete(shown.values().next().value);
+  item.on('click', () => { shown.delete(item); onClick(); });
+  item.show();
+}
+
+// Titles should not stay in Windows after signing out
+function clearNotifications() {
+  for (const item of shown) item.close();
+  shown.clear();
+}
 
 start({
   version: app.getVersion(),
+  appId,
+  args: process.argv,
+  autostart,
+  showNotification,
+  clearNotifications,
   clientId: config.GITHUB_CLIENT_ID,
   appSlug: config.GITHUB_APP_SLUG,
   // no-store: raw answers hold more than the app shows, so they must not land in the disk cache

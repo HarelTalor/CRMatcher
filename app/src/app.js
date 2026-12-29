@@ -2,11 +2,16 @@
 
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, protocol, session } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, session } = require('electron');
 const { createGitHub } = require('./github');
 const { createTokenStore } = require('./token-store');
 const { STEPS, createZoom } = require('./zoom');
 const { startUpdates } = require('./updates');
+const { createSettings } = require('./settings');
+const { createBackground } = require('./background');
+const { createFollowing } = require('./following');
+const { createMemory, createWatch } = require('./watch');
+const { toNotifications } = require('./news');
 
 const ORIGIN = 'app://crmatcher';
 const UI = path.join(__dirname, 'ui');
@@ -17,9 +22,11 @@ const POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; font-sr
   + "img-src https://avatars.githubusercontent.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 // Everything that touches the outside world comes in from main.js, so the tests can pass in fakes
-function start({ version, clientId, appSlug, fetch, openExternal, copyText, safeStorage, getUpdater }) {
+function start({ version, appId, clientId, appSlug, fetch, openExternal, copyText, safeStorage, getUpdater, autostart, showNotification, clearNotifications = () => {}, args = [], updateDelay }) {
   // Two running copies would use up each other's refresh token
   if (!app.requestSingleInstanceLock()) return app.quit();
+
+  app.setAppUserModelId(appId); // Windows shows notifications under this app's name
 
   protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }]);
 
@@ -31,6 +38,11 @@ function start({ version, clientId, appSlug, fetch, openExternal, copyText, safe
   let updates = null;
   let userCode = null;
   let zoom = null;
+  let settings = null;
+  let background = null;
+  let watch = null;
+  let following = null;
+  let isHidden = false; // Started without showing the window
 
   const send = (name, value) => { if (win && !win.isDestroyed()) win.webContents.send(name, value); };
 
@@ -57,6 +69,27 @@ function start({ version, clientId, appSlug, fetch, openExternal, copyText, safe
     });
     contents.on('zoom-changed', (event, direction) => setZoom(zoom.next(direction === 'in' ? 1 : -1)));
   }
+
+  // ---------- Notifications ----------
+
+  function updateWatch() {
+    if (background.isOn() && github.isSignedIn()) watch.start();
+    else watch.forget();
+  }
+
+  function showNews(news) {
+    for (const { title, body, url } of toNotifications(news)) {
+      showNotification({ title, body, onClick: () => url ? openLink(url) : background.show() });
+    }
+  }
+
+  // Otherwise nobody would notice that the notifications stopped
+  function saySignedOut() {
+    if (!background.isOn()) return;
+    showNotification({ title: 'CRMatcher is signed out', body: 'Sign in again to keep getting notifications.', onClick: background.show });
+  }
+
+  const getNotificationState = () => ({ notifications: settings.get('notifications'), startWithWindows: settings.get('startWithWindows') });
 
   function serve(request) {
     const url = new URL(request.url);
@@ -94,6 +127,7 @@ function start({ version, clientId, appSlug, fetch, openExternal, copyText, safe
       canUpdate: !!updates,
       zoom: zoom.get(),
       zoomSteps: STEPS,
+      ...getNotificationState(),
     }));
     answer('start-sign-in', async () => {
       if (!configured) throw new Error('CRMatcher is not registered on GitHub yet.');
@@ -101,7 +135,7 @@ function start({ version, clientId, appSlug, fetch, openExternal, copyText, safe
       const started = await github.startSignIn();
       userCode = started.userCode;
       started.finished.then(
-        result => { userCode = null; send('signed-in', result); win?.show(); },
+        result => { userCode = null; updateWatch(); send('signed-in', result); win?.show(); },
         error => { if (error.message !== 'cancelled') { userCode = null; send('sign-in-failed', error.message); } });
       return { userCode: started.userCode, expiresAt: started.expiresAt };
     });
@@ -111,11 +145,39 @@ function start({ version, clientId, appSlug, fetch, openExternal, copyText, safe
       return copyText(userCode);
     });
     answer('open-code-page', () => openLink(CODE_PAGE));
-    answer('sign-out', () => github.signOut());
+    answer('sign-out', () => {
+      github.signOut();
+      watch.forget();
+      following.forget();
+      settings.set({ choices: null }); // Names of projects
+      clearNotifications();
+    });
     answer('get-me', () => github.getMe());
-    answer('get-projects', () => github.getProjects());
+    answer('get-projects', () => following.refresh());
+    answer('get-following', () => following.list());
+    answer('set-following', (name, key, on) => {
+      const list = following.choose(name, key, on);
+      watch.check();
+      return list;
+    });
     answer('get-pulls', project => github.getPulls(project));
     answer('get-reviews', (project, number) => github.getReviews(project, number));
+    answer('take-review', async number => {
+      const result = await github.takeReview(number);
+      if (result.changed) watch.tookReview(result.project, number);
+      return result;
+    });
+    answer('release-review', number => github.releaseReview(number));
+    answer('get-team', project => github.getTeam(project));
+    answer('get-people', () => github.getPeople());
+    answer('save-team', (picks, replace) => github.saveTeam(picks, replace));
+    const setSwitch = key => on => {
+      if (typeof on !== 'boolean') throw new Error('Unknown choice.');
+      background.change({ [key]: on });
+      return getNotificationState();
+    };
+    answer('set-notifications', setSwitch('notifications'));
+    answer('set-start-with-windows', setSwitch('startWithWindows'));
     answer('set-zoom', percent => setZoom(percent));
     answer('check-for-updates', () => updates?.checkNow());
     answer('restart-to-update', () => updates?.restart());
@@ -140,7 +202,8 @@ function start({ version, clientId, appSlug, fetch, openExternal, copyText, safe
       },
     });
     win.webContents.on('dom-ready', () => win?.webContents.setZoomFactor(zoom.get() / 100));
-    win.once('ready-to-show', () => win.show());
+    win.once('ready-to-show', () => { if (!isHidden) win.show(); });
+    background.watchWindow(win);
     watchZoomKeys(win.webContents);
     win.on('closed', () => { win = null; });
     win.webContents.setWindowOpenHandler(({ url }) => { openLink(url); return { action: 'deny' }; });
@@ -150,10 +213,10 @@ function start({ version, clientId, appSlug, fetch, openExternal, copyText, safe
     return win;
   }
 
-  app.on('second-instance', () => {
-    if (win?.isMinimized()) win.restore();
-    win?.focus();
+  app.on('second-instance', (event, commandLine) => {
+    if (!commandLine.includes('--hidden')) background?.show();
   });
+  app.on('before-quit', () => background?.quitting());
   app.on('window-all-closed', () => app.quit());
 
   return app.whenReady().then(() => {
@@ -165,14 +228,48 @@ function start({ version, clientId, appSlug, fetch, openExternal, copyText, safe
       clientId,
       fetch,
       store: createTokenStore(path.join(app.getPath('userData'), 'sign-in.bin'), safeStorage),
-      onSignedOut: message => send('signed-out', message),
+      onSignedOut: message => {
+        send('signed-out', message);
+        watch.forget();
+        following.forget();
+        if (!win?.isVisible()) saySignedOut();
+      },
     });
+    settings = createSettings(path.join(app.getPath('userData'), 'settings.json'));
+    following = createFollowing({ github, settings });
+    background = createBackground({
+      icon: path.join(__dirname, 'tray.ico'),
+      settings,
+      autostart,
+      updateDelay,
+      getWindow: () => win,
+      getUpdates: () => updates,
+      onChange: () => { updateWatch(); send('notifications', getNotificationState()); },
+      onQuit: () => app.quit(),
+    });
+    watch = createWatch({
+      github,
+      memory: createMemory(path.join(app.getPath('userData'), 'news.json')),
+      getFollowed: () => following.getFollowed(),
+      notify: showNews,
+      checkTeam: async () => {
+        const news = await github.checkTeam();
+        if (news) send('team', news);
+      },
+    });
+    powerMonitor.on('resume', () => watch.check());
     zoom = createZoom(path.join(app.getPath('userData'), 'zoom.json'));
     session.defaultSession.clearCache(); // Older builds kept GitHub's raw answers here
     addCalls();
+    isHidden = background.begin(args);
     openWindow();
+    updateWatch();
+    if (isHidden && !github.isSignedIn()) saySignedOut();
     const updater = getUpdater();
-    if (updater) updates = startUpdates(updater, ready => send('update-ready', ready), () => send('update-failed'));
+    if (updater) updates = startUpdates(updater, ready => {
+      send('update-ready', ready);
+      if (win && !win.isVisible()) background.updateWhileHidden();
+    }, () => send('update-failed'));
     return win;
   });
 }

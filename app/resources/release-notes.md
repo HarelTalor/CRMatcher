@@ -1,2 +1,3 @@
-The version number is at the bottom of the app, next to a button that checks for updates.
-The installer lets you choose the folder and a desktop shortcut.
+Take review now adds you as a reviewer on GitHub, so your teammates see it too. Release takes you off again. Reviews you took in older versions were only notes on your computer and are gone, so take them again.
+Notifications: hear about new pull requests, review requests and reviews of your own pull requests. The app asks once if you want them. It then keeps running near the clock and starts with Windows.
+Admins on GitHub are team leaders in CRMatcher. They can hear about everything in their projects, and choose who is junior and who is senior under Team. The second review is then only for seniors.

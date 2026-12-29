@@ -9,8 +9,9 @@ On GitHub, open **Settings > Developer settings > GitHub Apps** and open or crea
 1. **Enable Device Flow**: on. Without it nobody can sign in.
 2. **Expire user authorization tokens**: on.
 3. **Webhook > Active**: off.
-4. **Repository permissions > Pull requests**: Read-only. GitHub adds **Metadata: Read-only** by itself. Nothing else.
-5. **Where can this GitHub App be installed?**: **Any account** if the projects belong to an organization or to someone else, otherwise **Only on this account**.
+4. **Repository permissions > Pull requests**: Read and write. GitHub adds **Metadata: Read-only** by itself.
+5. **Repository permissions > Single file**: Read and write, with the path `crmatcher-database/team.json`. Nothing else. After a change to the permissions, every account that installed the app has to approve it. Until then the app still shows pull requests, but **Take review** or **Team** explains that the permission is missing.
+6. **Where can this GitHub App be installed?**: **Any account** if the projects belong to an organization or to someone else, otherwise **Only on this account**.
 
 Then fill in `src/config.js`. Both values are public:
 
@@ -19,7 +20,7 @@ Then fill in `src/config.js`. Both values are public:
 
 The app needs no client secret and no private key. Do not create them for it.
 
-Last, install the GitHub App on the projects it may read (**Install App** on the same page, or **Add projects on GitHub** inside CRMatcher).
+Last, install the GitHub App on the projects it may use (**Install App** on the same page, or **Add projects on GitHub** inside CRMatcher).
 
 ## Work on it
 
@@ -55,7 +56,17 @@ Each command first copies this folder to `.crmatcher-build\app` in your user fol
 - **The installer is not signed**, so Windows shows an "unknown publisher" warning. The updater checks that a download matches `latest.yml`, but anyone who can publish releases in the repository can send an update to everyone. Keep that to people you trust, with two-step login.
 - **Signed update lists** (`updateManifestPublicKey`) exist only in the test versions of electron-builder 27. Version 26, which this app uses, does not have them.
 - **If the repository becomes private, updates stop**, because the app downloads them without a login.
-- **What it reads**: your name, username and picture (`/user`), the projects the GitHub App is installed on, their open pull requests, and the reviews of those. Raw answers are never saved. If this changes, change the box on the sign-in screen too.
+- **What it reads**: your name, username and picture (`/user`), the projects the GitHub App is installed on, your role in them, their pull requests, the reviews, the event list of a pull request (who asked for a review, merged or closed it), the team file, and for a team leader the people in the project. Raw answers are never saved. If this changes, change the box on the sign-in screen too.
+- **Roles** come from GitHub: whoever is admin of a project is its team leader in the app, everyone else is a developer. Only a team leader sees the **Everything** switch. The app reads the roles again every 30 minutes.
+- **Juniors and seniors**: the levels are in `crmatcher-database/team.json` in each project, on its default branch: `{ "version": 1, "levels": { "username": "senior" } }`. Someone who is not in it is a junior, except a team leader. **Save** also writes every team leader into it as senior, because other people's apps can't see who is one. People who left stay in the file. The app reads it when a project opens, on **Refresh**, before **Take review** and, with notifications on, every 2 minutes.
+- **A team file the app can't read** (a mistake in it, or a newer version) turns the levels off. The app replaces it only after an extra question.
+- **If GitHub refuses reading or saving the team file**, the board works without levels, and the Team screen shows GitHub's status and message. GitHub's documentation does not say if the Single file permission works with a person's sign-in, so try it in one project first.
+- **If the default branch accepts only pull requests**, **Save** can't write the file. Allow CRMatcher or admins to skip that rule on GitHub, or change the file in a pull request.
+- **Notifications** need no extra permission. The app checks the followed projects every 2 minutes, one after another. When nothing changed, GitHub answers "304" and does not count the request against its limit. Reviews are read when a pull request changed, and all of them every 30 minutes. When GitHub asks to slow down, the app waits as long as it says.
+- **What notifications save**: `news.json` in `%APPDATA%\CRMatcher` holds project names, pull request numbers and states, review IDs, times and usernames asked for a review. No titles. Signing out or turning notifications off deletes it. `settings.json` holds the choices. Signing out removes the project choices from it, and the notifications still shown in Windows.
+- **Running near the clock** happens only with notifications on. The start with Windows is the entry `CRMatcher` in the Windows "Run" list. Turning notifications off or uninstalling removes it.
+- **Updates while hidden**: when the window has been closed for a minute and an update is ready, it installs without a window and the app comes back hidden. It tries each version once.
+- **What it changes**: **Save** writes the team file, as a commit by the team leader. **Take review** adds the person signed in as a reviewer, and **Release** takes them off. GitHub's permission also covers editing and commenting on pull requests, but the app has no code for that. **Release** shows only for reviews taken with this app on this computer. People need Triage or Write access to the project for both.
 - **The installer** shows a setup window: welcome, folder and space needed, desktop shortcut, progress, open the app. It installs for the current Windows user only and never asks for an administrator. `resources/installer.nsh` holds the parts that electron-builder does not have. Updates run it without a window and keep the folder and the shortcuts.
 - **The app always gets its own folder**, because updating and uninstalling delete everything in it. If someone picks a folder with other files, the installer makes a `CRMatcher` folder inside it.
 - **Uninstalling** removes the app and its shortcuts. The sign-in and settings in `%APPDATA%\CRMatcher` stay.
@@ -65,11 +76,17 @@ Each command first copies this folder to `.crmatcher-build\app` in your user fol
 
 - `src/config.js`: the two GitHub values
 - `src/main.js`, `src/app.js`: start, the window and the calls the page may make
-- `src/github.js`: sign-in, token renewal and reading (GET only)
+- `src/github.js`: sign-in, token renewal, reading, adding or removing yourself as a reviewer, and saving the team file
+- `src/team.js`: the format of the team file
 - `src/token-store.js`: the encrypted sign-in file
 - `src/updates.js`: update checks
+- `src/watch.js`: looks for news on GitHub and remembers what was there
+- `src/news.js`: the words of the notifications
+- `src/following.js`: which projects someone follows, starting from their role on GitHub
+- `src/background.js`: the icon near the clock, hiding, and updating while hidden
+- `src/settings.js`: the choices about notifications
 - `src/zoom.js`: the zoom steps and the remembered zoom
 - `src/preload.js`: the only bridge between the page and the rest
-- `src/ui/`: the page
+- `src/ui/`: the page. `reviewers.js` in it decides who is reviewing and who may take which review, and `github.js` uses it too
 - `resources/`: the icon, the release note and the installer pages
 - `tools/work.mjs`: the commands above

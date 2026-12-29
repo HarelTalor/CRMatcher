@@ -4,7 +4,7 @@ A small Windows app that shows who is reviewing each open pull request of a GitH
 
 ## Install
 
-The installer will be on the [Releases page](https://github.com/HarelTalor/CRMatcher/releases) once the first version is published. After that, the app updates itself.
+Download the installer (the file that ends in `.exe`) from the [latest release](https://github.com/HarelTalor/CRMatcher/releases/latest). After that, the app updates itself.
 
 The installer is not signed, so Windows may warn about an unknown publisher.
 
@@ -14,15 +14,25 @@ The installer is not signed, so Windows may warn about an unknown publisher.
 2. Pick a project. You only see projects whose owner added them to CRMatcher.
 
 - Yellow is waiting for review, purple is waiting for fixes, red is asked for changes, and green is approved.
-- **Take review** puts your name in an empty box, in blue. It is saved only on your computer, so teammates don't see it.
+- **Take review** adds you as a reviewer on GitHub, so your team sees it. **Release** takes you off again.
+- **Junior or senior**: a team leader opens **Team** at the top, picks a level for each person and clicks **Save**. Then the second review is only for seniors, and the first is for everyone. Team leaders are always senior. Until someone saves levels, everyone can take both.
+- **Notifications**: after you sign in, the app asks once if you want them. You hear about new pull requests, review requests, and reviews of your own pull requests, but never about what you did yourself. CRMatcher then keeps running near the clock when you close the window, and starts with Windows. Change it any time under **Notifications** at the top.
+- **Team leader or developer**: whoever is admin of a project on GitHub is its team leader in the app, and can hear about everything in it.
 - Dark mode is at the top, and zoom is in the bottom corner.
 
 ## What it reads from GitHub
 
-- Your name, username and profile picture
-- Open pull requests and their reviewers, only in projects the owner added to CRMatcher
+- Your name, username, profile picture and role
+- Pull requests, their reviews and who changed them, the people in the project, and the team file (who is junior or senior), only in projects the owner added to CRMatcher
 
-It can't change anything on GitHub. Your sign-in is kept on your computer, encrypted by Windows.
+## What it changes on GitHub
+
+Two things:
+
+- **Take review** adds you as a reviewer, and **Release** takes you off again. GitHub's permission for this also covers editing and commenting on pull requests, but CRMatcher doesn't do that.
+- When a team leader clicks **Save** under **Team**, it writes the file `crmatcher-database/team.json` in the project. Everyone who can see the project can see this file. CRMatcher cannot change any other file.
+
+Your sign-in is kept on your computer, encrypted by Windows.
 
 ## Work on the app
 

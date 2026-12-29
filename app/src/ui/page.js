@@ -41,7 +41,10 @@ for (const button of document.querySelectorAll('.theme-button')) button.addEvent
 // ---------- Saved data ----------
 
 const PROJECT_KEY = 'crmatcher_project_v1';    // "owner/repo"
-const CLAIMS_KEY = 'crmatcher_claims_v1';      // { "login owner/repo#12": 0 or 1 }
+const TAKEN_KEY = 'crmatcher_taken_v1';        // Reviews taken here: { "login owner/repo#12": true }
+
+// Until 1.0.2 "Take review" was only a private note. Those notes are never sent to GitHub.
+localStorage.removeItem('crmatcher_claims_v1');
 
 function readJSON(key) {
   try {
@@ -51,14 +54,23 @@ function readJSON(key) {
   }
 }
 
-const claimKey = pull => `${me.login} ${project}#${pull.number}`.toLowerCase();
-const getClaim = pull => (readJSON(CLAIMS_KEY) || {})[claimKey(pull)];
+const keyOf = pull => `${me.login} ${project}#${pull.number}`.toLowerCase();
+const isTaken = pull => (readJSON(TAKEN_KEY) || {})[keyOf(pull)] === true;
 
-function setClaim(pull, slot) {
-  const claims = readJSON(CLAIMS_KEY) || {};
-  if (slot === null) delete claims[claimKey(pull)];
-  else claims[claimKey(pull)] = slot;
-  localStorage.setItem(CLAIMS_KEY, JSON.stringify(claims));
+function setTaken(key, taken) {
+  const all = readJSON(TAKEN_KEY) || {};
+  if (taken) all[key] = true;
+  else delete all[key];
+  localStorage.setItem(TAKEN_KEY, JSON.stringify(all));
+}
+
+// Forget reviews of this project that are no longer waiting for this person
+function tidyTaken() {
+  const waiting = new Set(pulls.filter(pull => pull.requested.some(user => user.login === me.login)).map(keyOf));
+  const start = `${me.login} ${project}#`.toLowerCase();
+  for (const key of Object.keys(readJSON(TAKEN_KEY) || {})) {
+    if (key.startsWith(start) && !waiting.has(key) && !changing.has(key)) setTaken(key, false);
+  }
 }
 
 // ---------- State ----------
@@ -69,26 +81,38 @@ let pulls = [];        // { number, title, url, author, draft, createdAt, reques
 let checkedAt = null;
 let loading = false;
 let run = 0;           // Goes up with every load, so late answers to an older one are ignored
+let following = [];    // { name, role, ticked, everything } of every project
+let team = null;       // { status, levels, admin } of the project, null until it is known
+let teamNews = 0;      // Goes up with every newer answer about it, so a slow load does not bring back an old one
+let notifications = null; // null until someone answered the question
 let visit = 0;         // Goes up with every sign-in and sign-out, for the same reason
+const changing = new Set();  // Pull requests that are being changed on GitHub, by keyOf()
+const messages = new Map();  // What went wrong with a change, by keyOf()
 
-async function load() {
+async function load(keepMessages = false) {
   const current = ++run;
   const from = project;
   const known = new Map(pulls.map(pull => [pull.number, pull]));
   loading = true;
+  if (!keepMessages) messages.clear();
   showNotice('');
   renderStatus();
   try {
-    const list = await github.getPulls(from);
+    // Without an answer about the levels, the ones shown before stay and the pull requests still show
+    let problem = '';
+    const news = teamNews;
+    const [list, answer] = await Promise.all([github.getPulls(from),
+      github.getTeam(from).catch(error => { problem = error.message; return team; })]);
     if (current !== run) return;
+    if (news === teamNews) team = answer;
 
     // A Map drops the duplicates that appear when a pull request opens between two pages
     pulls = [...new Map(list.map(item => [item.number, {
       ...item,
       url: `https://github.com/${from}/pull/${Number(item.number)}`,
-      requested: item.requested.filter(isPerson),
       reviews: known.get(item.number)?.reviews || null,
     }])).values()];
+    tidyTaken();
     render();
 
     // Reviews need one request per pull request: run six at a time and fill the rows in as they arrive
@@ -106,7 +130,10 @@ async function load() {
       }
     };
     await Promise.all(Array.from({ length: 6 }, worker));
-    if (current === run) checkedAt = new Date();
+    if (current === run) {
+      checkedAt = new Date();
+      if (problem) showNotice(problem);
+    }
   } catch (error) {
     if (current === run) showNotice(error.message);
   } finally {
@@ -117,42 +144,48 @@ async function load() {
   }
 }
 
-// ---------- Who is in which box ----------
+// ---------- Who is in which box (see reviewers.js) ----------
 
-const isPerson = user => user && user.type !== 'Bot';
+const getBoxes = pull => getSlots(pull, team?.levels || null);
 
-// Everyone reviewing on GitHub, in order: people who already reviewed, then people who were asked
-function getReviewers(pull) {
-  const people = new Map();
-  for (const review of pull.reviews || []) {
-    const login = review.user?.login || 'ghost';
-    if (login === pull.author || (review.user && !isPerson(review.user))) continue;
-    const person = people.get(login) || { login, avatar: review.user?.avatar_url, state: null };
-    // Like GitHub, a later comment does not replace an approval or a request for changes
-    const decisive = ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state);
-    if (decisive || !person.state) person.state = review.state;
-    people.set(login, person);
-  }
-  for (const user of pull.requested) {
-    const person = people.get(user.login) || { login: user.login, avatar: user.avatar_url };
-    person.state = 'REQUESTED'; // Also covers being asked again after a review
-    people.set(user.login, person);
-  }
-  return [...people.values()];
+function setTeam(value) {
+  if (!value) return;
+  teamNews++;
+  if (JSON.stringify(value) === JSON.stringify(team)) return;
+  team = value;
+  render();
 }
 
-// Returns the two boxes (a person or null) and the reviewers that did not fit
-function getSlots(pull) {
-  const people = getReviewers(pull);
-  const slots = [null, null];
-  const claim = getClaim(pull);
-  if (claim !== undefined && people.length < 2 && !people.some(person => person.login === me.login)) {
-    slots[claim] = { login: me.login, avatar: me.avatar, state: 'CLAIMED' };
+// Adds or removes this person as a reviewer on GitHub, then draws what GitHub says
+async function changeReview(pull, take) {
+  const key = keyOf(pull);
+  if (changing.has(key)) return;
+  const current = visit;
+  const from = project;
+  changing.add(key);
+  messages.delete(key);
+  renderRow(pull);
+  let result;
+  try {
+    result = await (take ? github.takeReview(pull.number) : github.releaseReview(pull.number));
+  } catch (error) {
+    result = { pull: null, changed: false, message: error.message };
   }
-  for (let i = 0; i < 2; i++) {
-    if (!slots[i]) slots[i] = people.shift() || null;
+  changing.delete(key);
+  if (current !== visit) return;
+  if (result.changed) setTaken(key, take);
+  if (from !== project) return;
+  const shown = pulls.find(item => item.number === pull.number);
+  if (!shown) return;
+  if (result.pull) {
+    const { requested, reviews, closed } = result.pull;
+    Object.assign(shown, { requested, reviews, closed });
   }
-  return { slots, others: people };
+  if (result.message) messages.set(key, result.message);
+  setTeam(result.team);
+  renderRow(shown, take && result.changed ? getBoxes(shown).slots.findIndex(person => person?.login === me.login) : undefined);
+  renderStatus();
+  if (loading) load(true); // That check may have started before the change
 }
 
 // ---------- Drawing ----------
@@ -192,9 +225,8 @@ const STATES = {
   DISMISSED: { text: 'Review dismissed' },
   PENDING: { text: 'Started a review' },
   REQUESTED: { text: 'Waiting for review', look: 'waiting' },
-  CLAIMED: { text: 'Taken by you' },
 };
-const MY_STATES = ['PENDING', 'CLAIMED', 'DISMISSED']; // Blue when it is you
+const MY_STATES = ['PENDING', 'DISMISSED']; // Blue when it is you
 const COMPACT_ABOVE = 12; // With more pull requests than this, the rows get lower
 
 function getLook(person) {
@@ -203,8 +235,27 @@ function getLook(person) {
   return STATES[person.state]?.look || '';
 }
 
+// The box where this person can take the review, or -1
+function getMyPlace(pull) {
+  if (!pull.reviews || pull.closed || pull.author === me.login || getReviewers(pull).some(person => person.login === me.login)) return -1;
+  return getPlace(pull, team?.levels || null, me.login);
+}
+
+function drawTakeButton(pull, look, ...before) {
+  const busy = changing.has(keyOf(pull));
+  return el('button', {
+    class: look,
+    type: 'button',
+    'data-focus': pull.number,
+    'aria-disabled': busy ? 'true' : null, // Not "disabled", which would lose the keyboard focus
+    'aria-label': `${busy ? 'Adding you to' : 'Take'} review of ${pull.title}`,
+    onclick: () => changeReview(pull, true),
+  }, ...before, busy ? 'Adding you…' : 'Take review');
+}
+
 function drawSlot(pull, slots, index, others) {
   const person = slots[index];
+  const busy = changing.has(keyOf(pull));
   const shape = `box ${index === 0 ? 'first' : 'second'}`;
   const which = el('span', { class: 'which' }, index === 0 ? 'First reviewer' : 'Second reviewer');
 
@@ -212,28 +263,22 @@ function drawSlot(pull, slots, index, others) {
     return el('div', { class: `${shape} free` }, which, loading ? 'Loading' : 'Not loaded');
   }
   if (!person) {
-    const canTake = pull.author !== me.login && !slots.some(other => other?.login === me.login);
-    if (!canTake) return el('div', { class: `${shape} free` }, which, 'No one yet');
-    return el('button', {
-      class: `${shape} free`,
-      type: 'button',
-      'data-focus': `${pull.number}-${index}`,
-      'aria-label': `Take ${index === 0 ? 'first' : 'second'} review of ${pull.title}`,
-      onclick: () => { setClaim(pull, index); renderRow(pull, index); renderStatus(); },
-    }, which, 'Take review');
+    if (index === getMyPlace(pull)) return drawTakeButton(pull, `${shape} free`, which);
+    return el('div', { class: `${shape} free` }, which, index === 1 && team?.levels ? 'Needs a senior' : 'No one yet');
   }
 
   const isMe = person.login === me.login;
   const name = isMe ? me.name : person.login;
   const state = el('div', { class: 'state' }, STATES[person.state]?.text || 'Reviewing');
-  if (person.state === 'CLAIMED') {
+  if (isMe && person.state === 'REQUESTED' && isTaken(pull)) {
     state.append(' ', el('button', {
       class: 'text-button',
       type: 'button',
-      'data-focus': `${pull.number}-${index}`,
+      'data-focus': pull.number,
+      'aria-disabled': busy ? 'true' : null,
       'aria-label': `Release review of ${pull.title}`,
-      onclick: () => { setClaim(pull, null); renderRow(pull); renderStatus(); },
-    }, 'Release'));
+      onclick: () => changeReview(pull, false),
+    }, busy ? 'Releasing…' : 'Release'));
   }
   if (index === 1 && others.length) {
     state.append(el('span', { title: others.map(other => other.login).join(', ') }, `, and ${others.length} more`));
@@ -246,7 +291,7 @@ function drawSlot(pull, slots, index, others) {
 }
 
 function drawRow(pull, justTaken) {
-  const { slots, others } = getSlots(pull);
+  const { slots, others, needsSenior } = getBoxes(pull);
   const drawLine = index => el('div', {
     class: `line ${pull.reviews ? getLook(slots[index]) : 'free'} ${justTaken === index ? 'drawn' : ''}`,
   });
@@ -259,7 +304,11 @@ function drawRow(pull, justTaken) {
     drawLine(0),
     drawSlot(pull, slots, 0, others),
     drawLine(1),
-    drawSlot(pull, slots, 1, others));
+    drawSlot(pull, slots, 1, others),
+    // Two juniors fill both boxes, so a senior takes the review here
+    pull.reviews && needsSenior ? el('div', { class: 'row-need' }, el('span', {}, 'A senior is still needed.'),
+      getMyPlace(pull) === 1 ? drawTakeButton(pull, 'text-button') : null) : null,
+    messages.has(keyOf(pull)) ? el('p', { class: 'row-message', role: 'alert' }, messages.get(keyOf(pull))) : null);
 }
 
 // Redrawing replaces the button that was just pressed, so put the keyboard focus back
@@ -274,7 +323,7 @@ function renderRow(pull, justTaken) {
 }
 
 function renderStatus() {
-  const free = pulls.filter(pull => pull.reviews && getSlots(pull).slots.includes(null)).length;
+  const free = pulls.filter(pull => pull.reviews && (getBoxes(pull).slots.includes(null) || getBoxes(pull).needsSenior)).length;
   const count = pulls.length === 1 ? '1 open pull request' : `${pulls.length} open pull requests`;
   const allLoaded = pulls.every(pull => pull.reviews);
   const spots = !pulls.length || !allLoaded ? '' : free ? `, ${free} with a free spot` : ', no free spots';
@@ -290,15 +339,258 @@ function render() {
   $('my-name').textContent = me.name;
   setAvatar($('my-avatar'), me.avatar);
   $('project-link').textContent = project || 'Choose a project';
+  showRole();
   if (project) $('project-link').href = `https://github.com/${project}`;
   else $('project-link').removeAttribute('href');
 
   $('rows').classList.toggle('compact', pulls.length > COMPACT_ABOVE);
   keepFocus(() => $('rows').replaceChildren(...pulls.map(pull => drawRow(pull))));
   $('headings').hidden = $('note').hidden = pulls.length === 0;
+  $('note-levels').hidden = !team?.levels;
+  showTeamHint();
   $('empty').hidden = pulls.length > 0 || !checkedAt || loading;
   $('empty').textContent = `${project} has no open pull requests.`;
   renderStatus();
+}
+
+// ---------- Notifications ----------
+
+const ROLES = { admin: 'Team leader', write: 'Developer', read: 'Developer' };
+
+function showRole() {
+  const role = following.find(item => item.name === project)?.role;
+  $('my-role').hidden = !role;
+  $('my-role').textContent = ROLES[role] || '';
+}
+
+function drawFollowing() {
+  showRole();
+  const draw = (list, error) => $(list).replaceChildren(...following.map(({ name, role, ticked, everything }) => {
+    const box = (key, on, text, ...more) => {
+      const input = el('input', { type: 'checkbox', 'data-focus': `${list} ${key} ${name}` });
+      input.checked = on;
+      input.addEventListener('change', async () => {
+        $(error).textContent = '';
+        try {
+          following = await github.setFollowing(name, key, input.checked);
+        } catch (problem) {
+          $(error).textContent = problem.message;
+        }
+        keepFocus(drawFollowing);
+      });
+      return el('label', {}, input, el('span', { dir: 'auto' }, text), ...more);
+    };
+    return el('li', {},
+      box('ticked', ticked, name, el('span', { class: 'role' }, role === 'read' ? 'Can only read' : ROLES[role])),
+      role === 'admin' && ticked ? box('everything', everything, 'Everything: also all reviews, and what is merged or closed') : null);
+  }));
+  draw('ask-projects', 'ask-error');
+  draw('settings-projects', 'settings-error');
+  $('ask-what').textContent = 'You hear about new pull requests, review requests, and reviews of your own pull requests in the ticked projects.'
+    + (following.some(item => item.role === 'admin') ? ' Where you are a team leader, you hear about everything.' : '');
+}
+
+function showNotifications(state) {
+  notifications = state.notifications;
+  $('set-notifications').checked = notifications === true;
+  $('set-start').checked = notifications === true && state.startWithWindows;
+  $('set-start').disabled = notifications !== true;
+  showAsk();
+}
+
+// Asked once, after signing in. The list of projects has to be there first.
+function showAsk() {
+  $('ask').hidden = !(me && notifications === null && following.length && $('settings').hidden && $('team').hidden);
+}
+
+async function loadFollowing() {
+  const current = visit;
+  try {
+    const list = await github.getFollowing();
+    if (current !== visit) return;
+    following = list;
+    keepFocus(drawFollowing);
+    showAsk();
+  } catch (error) {
+    if (current === visit) $('settings-error').textContent = error.message;
+  }
+}
+
+function openSettings() {
+  $('picker').hidden = $('board').hidden = $('team').hidden = true;
+  $('settings').hidden = false;
+  $('settings-error').textContent = '';
+  showAsk();
+  $('set-notifications').focus();
+  loadFollowing();
+}
+
+function closeSettings() {
+  $('settings').hidden = true;
+  showAsk();
+  if (project) $('board').hidden = false;
+  else openPicker();
+  $('open-settings').focus();
+}
+
+const choose = (action, box) => async () => {
+  try {
+    showNotifications(await action(box.checked));
+  } catch (error) {
+    box.checked = !box.checked;
+    $('settings-error').textContent = error.message;
+  }
+};
+
+// ---------- Team: who is junior and who is senior ----------
+
+const TEAM_PATH = 'crmatcher-database/team.json';
+let people = null;         // { project, status, problem, people: [{ login, avatar, role, level, unsaved }] }
+const picks = new Map();   // What was picked and not saved yet: username -> level
+let teamRun = 0;           // Goes up with every look at the people, so late answers are ignored
+let savingTeam = false;
+let saveProblem = '';      // Why the last save failed. Stays until the next save or choice.
+let toGitHub = false;      // Went to GitHub to add or remove people
+
+const TEAM_HINTS = {
+  none: 'Choose who is junior and who is senior. The second review is then only for seniors.',
+  unreadable: `CRMatcher can't read ${TEAM_PATH}, so junior and senior levels are off.`,
+  blocked: "GitHub doesn't let CRMatcher read the junior and senior levels of this project yet.",
+};
+
+// For team leaders only: the button at the top, and a hint while there are no levels
+function showTeamHint() {
+  const hint = team?.admin ? TEAM_HINTS[team.status] : '';
+  $('open-team').hidden = !(project && team?.admin);
+  $('open-team').textContent = picks.size ? 'Team (not saved)' : 'Team';
+  $('hint').hidden = !hint;
+  $('hint-text').textContent = hint || '';
+}
+
+function forgetTeam() {
+  teamRun++;
+  team = people = null;
+  toGitHub = false;
+  saveProblem = '';
+  picks.clear();
+  $('people').replaceChildren();
+  $('team-problem').hidden = $('team-replace').hidden = true;
+  $('team-error').textContent = '';
+}
+
+function drawPeople() {
+  // What GitHub already says is not a change any more, and someone who left the project can't be shown or saved
+  for (const [login, level] of people ? picks : []) {
+    const person = people.people.find(item => item.login === login);
+    if (!person || person.level === level || person.role === 'admin') picks.delete(login);
+  }
+  const problem = people?.problem || (people?.status === 'unreadable' ? TEAM_HINTS.unreadable : '');
+  $('team-problem').hidden = !problem;
+  $('team-problem').textContent = problem;
+  keepFocus(() => $('people').replaceChildren(...(people?.people || []).map(({ login, avatar, role, level, unsaved }) => {
+    const mark = el('span', { class: 'changed' }, 'Not saved');
+    mark.hidden = !picks.has(login) && !unsaved;
+    const choice = (value, text) => {
+      const input = el('input', { type: 'radio', name: `level ${login}`, 'data-focus': `level ${value} ${login}` });
+      input.checked = (picks.get(login) || level) === value;
+      input.addEventListener('change', () => {
+        if (value === level) picks.delete(login);
+        else picks.set(login, value);
+        mark.hidden = !picks.has(login);
+        $('team-error').textContent = saveProblem = '';
+        $('team-replace').hidden = true;
+        showTeamStatus();
+      });
+      return el('label', {}, input, text);
+    };
+    return el('li', {},
+      setAvatar(el('img', { class: 'avatar', alt: '' }), avatar),
+      el('span', { class: 'who', dir: 'auto' }, login),
+      el('span', { class: 'role' }, role === 'read' ? 'Can only read' : ROLES[role]),
+      mark,
+      role === 'admin' ? el('span', { class: 'levels quiet' }, 'Always senior')
+        : el('div', { class: 'levels', role: 'radiogroup', 'aria-label': `Level of ${login}` }, choice('junior', 'Junior'), choice('senior', 'Senior')));
+  })));
+  showTeamStatus();
+}
+
+function showTeamStatus(message = '') {
+  const count = picks.size === 1 ? '1 change is not saved yet.' : `${picks.size} changes are not saved yet.`;
+  $('team-status').textContent = message || (picks.size ? count : people?.status === 'none' ? 'Nothing is saved yet.'
+    : people?.people.some(person => person.unsaved) ? 'Not every team leader is saved as senior yet. Click Save, so the others see it too.' : '');
+  $('team-save').hidden = !people;
+  $('team-save').textContent = savingTeam ? 'Saving…' : 'Save';
+  $('team-save').setAttribute('aria-disabled', savingTeam);
+  for (const input of $('people').querySelectorAll('input')) input.disabled = savingTeam;
+  showTeamHint();
+}
+
+async function loadPeople() {
+  const current = ++teamRun;
+  $('team-error').textContent = saveProblem;
+  showTeamStatus('Checking GitHub');
+  try {
+    const answer = await github.getPeople();
+    if (current !== teamRun) return;
+    people = answer;
+    drawPeople();
+  } catch (error) {
+    if (current !== teamRun) return;
+    showTeamStatus();
+    $('team-error').textContent = error.message;
+  }
+}
+
+function openTeam() {
+  $('picker').hidden = $('board').hidden = $('settings').hidden = $('team-replace').hidden = true;
+  $('team').hidden = false;
+  $('team-path').textContent = `${TEAM_PATH} in ${project}`;
+  $('people-link').href = `https://github.com/${project}/settings/access`;
+  showAsk();
+  $('team-close').focus({ preventScroll: true });
+  scrollTo(0, 0);
+  if (!savingTeam) loadPeople();
+}
+
+function closeTeam() {
+  $('team').hidden = true;
+  $('board').hidden = false;
+  showAsk();
+  $('open-team').focus();
+}
+
+async function saveTeam(replace = false) {
+  if (savingTeam || !people) return;
+  const current = ++teamRun; // A look that is still on its way is older than what comes back
+  const sent = new Map(picks);
+  savingTeam = true;
+  $('team-error').textContent = saveProblem = '';
+  $('team-replace').hidden = true;
+  showTeamStatus();
+  let result;
+  try {
+    result = await github.saveTeam(Object.fromEntries(sent), replace);
+  } catch (error) {
+    result = { saved: false, message: error.message };
+  }
+  savingTeam = false;
+  if (current !== teamRun) { // Another project by now
+    showTeamStatus();
+    if (!$('team').hidden) loadPeople();
+    return;
+  }
+  if (result.saved) {
+    for (const [login, level] of sent) if (picks.get(login) === level) picks.delete(login);
+  }
+  if (result.roster) people = result.roster;
+  setTeam(result.team);
+  drawPeople();
+  if (result.saved) showTeamStatus(picks.size ? '' : result.message);
+  else $('team-error').textContent = saveProblem = result.message;
+  if (result.ask) {
+    $('team-replace').hidden = false;
+    $('replace-no').focus();
+  }
 }
 
 function showNotice(message) {
@@ -318,7 +610,11 @@ function forget() {
   visit++;
   me = project = checkedAt = null;
   pulls = [];
+  following = [];
   loading = false;
+  forgetTeam();
+  changing.clear();
+  messages.clear();
 }
 
 function openConnect(message = '') {
@@ -338,7 +634,8 @@ async function openSignedIn() {
   const current = visit;
   $('connect-screen').hidden = true;
   $('board-screen').hidden = false;
-  $('picker').hidden = $('board').hidden = true;
+  $('picker').hidden = $('board').hidden = $('settings').hidden = $('team').hidden = $('ask').hidden = $('my-role').hidden = true;
+  $('open-settings').hidden = $('open-team').hidden = $('hint').hidden = true;
   $('my-name').textContent = '';
   setAvatar($('my-avatar'), null);
   try {
@@ -362,6 +659,8 @@ async function openSignedIn() {
   }
   $('my-name').textContent = me.name;
   setAvatar($('my-avatar'), me.avatar);
+  $('open-settings').hidden = false;
+  loadFollowing();
   const saved = readJSON(PROJECT_KEY);
   if (typeof saved === 'string' && saved) openBoard(saved);
   else openPicker();
@@ -373,8 +672,9 @@ function openBoard(name) {
     localStorage.setItem(PROJECT_KEY, JSON.stringify(name));
     pulls = [];
     checkedAt = null;
+    forgetTeam();
   }
-  $('picker').hidden = true;
+  $('picker').hidden = $('settings').hidden = $('team').hidden = true;
   $('board').hidden = false;
   $('change-project').hidden = false;
   render();
@@ -391,8 +691,9 @@ async function openPicker() {
   $('picker-reload').disabled = true;
   $('picker-reload').textContent = 'Checking GitHub';
   try {
-    const names = await github.getProjects();
+    const names = (await github.getProjects()).map(item => item.name);
     if (current !== visit) return;
+    loadFollowing();
     $('projects').replaceChildren(...names.map(name => el('li', {},
       el('button', { type: 'button', 'aria-current': name === project ? 'true' : null, onclick: () => openBoard(name) }, name))));
     $('no-projects').hidden = names.length > 0;
@@ -548,6 +849,23 @@ $('picker-cancel').addEventListener('click', () => {
   $('picker').hidden = true;
   $('board').hidden = false;
 });
+$('open-settings').addEventListener('click', () => { if ($('settings').hidden) openSettings(); });
+$('settings-close').addEventListener('click', closeSettings);
+$('open-team').addEventListener('click', () => { if ($('team').hidden) openTeam(); });
+$('hint-team').addEventListener('click', openTeam);
+$('team-close').addEventListener('click', closeTeam);
+$('team-save').addEventListener('click', () => saveTeam());
+$('replace-yes').addEventListener('click', () => saveTeam(true));
+$('replace-no').addEventListener('click', () => {
+  $('team-replace').hidden = true;
+  $('team-save').focus();
+});
+$('people-link').addEventListener('click', () => { toGitHub = true; });
+$('set-notifications').addEventListener('change', choose(github.setNotifications, $('set-notifications')));
+$('set-start').addEventListener('change', choose(github.setStartWithWindows, $('set-start')));
+const answerAsk = on => () => github.setNotifications(on).then(showNotifications, error => showNotice(error.message));
+$('ask-on').addEventListener('click', answerAsk(true));
+$('ask-off').addEventListener('click', answerAsk(false));
 $('update-restart').addEventListener('click', () => {
   $('update-restart').disabled = true;
   github.restartToUpdate();
@@ -562,13 +880,18 @@ github.onSignedOut(message => openConnect(message));
 github.onUpdateReady(showUpdate);
 github.onUpdateFailed(() => showUpdateStatus('download-failed'));
 github.onZoom(showZoom);
+github.onTeam(news => { if (me && news.project === project) setTeam(news.team); });
+github.onNotifications(showNotifications);
 
 // Coming back from GitHub: look for new projects, or look again if the last check is over a minute old
 window.addEventListener('focus', () => {
   if (!me) return;
-  if (!$('picker').hidden) {
+  if (!$('team').hidden) {
+    if (toGitHub && !savingTeam) loadPeople();
+    toGitHub = false;
+  } else if (!$('picker').hidden) {
     if (!$('picker-reload').disabled) openPicker();
-  } else if (project && !loading && checkedAt && Date.now() - checkedAt > 60000) {
+  } else if (project && !$('board').hidden && !loading && checkedAt && Date.now() - checkedAt > 60000) {
     load();
   }
 });
@@ -578,6 +901,7 @@ github.getState().then(state => {
   $('check-updates').hidden = !state.canUpdate;
   zoomSteps = state.zoomSteps;
   showZoom(state.zoom);
+  showNotifications(state);
   $('install-link').href = state.installUrl;
   if (state.update) showUpdate(state.update);
   if (state.signedIn) return openSignedIn();

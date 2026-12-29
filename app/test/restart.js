@@ -10,7 +10,7 @@ app.setPath('userData', process.env.CRM_TEST_DATA);
 const refuse = async () => { throw new Error('No requests in this test'); };
 
 async function main() {
-  const win = await start({ version: '1.2.3', clientId: 'Iv1.test', appSlug: 'x', fetch: refuse, safeStorage, openExternal() {}, copyText() {}, getUpdater: () => null });
+  const win = await start({ version: '1.2.3', appId: 'io.github.hareltalor.crmatcher.check', autostart: { has: () => true, set() {} }, showNotification() {}, clientId: 'Iv1.test', appSlug: 'x', fetch: refuse, safeStorage, openExternal() {}, copyText() {}, getUpdater: () => null });
   await new Promise(resolve => win.once('show', resolve));
   assert.equal(Math.round(win.webContents.getZoomFactor() * 100), 125);
   await new Promise(resolve => setTimeout(resolve, 300));

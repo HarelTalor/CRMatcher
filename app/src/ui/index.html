@@ -6,6 +6,7 @@
   <title>CRMatcher</title>
   <script src="theme.js"></script>
   <link rel="stylesheet" href="style.css">
+  <script src="reviewers.js" defer></script>
   <script src="page.js" defer></script>
 </head>
 <body>
@@ -34,12 +35,13 @@
     </div>
 
     <section class="privacy" aria-labelledby="privacy-title">
-      <h2 id="privacy-title">CRMatcher only reads:</h2>
+      <h2 id="privacy-title">CRMatcher reads:</h2>
       <ul>
-        <li>Your name, username and profile picture</li>
-        <li>Open pull requests and their reviewers, only in projects the owner added to CRMatcher</li>
+        <li>Your name, username, profile picture and role</li>
+        <li>Pull requests, reviews, who changed them, people and the team file, only in projects the owner added</li>
       </ul>
-      <p><strong>It can't change anything on GitHub.</strong></p>
+      <p><strong>It changes two things: you as a reviewer (Take review, Release), and the project's team file, a list of juniors and seniors (a team leader's Save).</strong></p>
+      <p class="small">GitHub's permission for reviews also covers editing and commenting on pull requests, but CRMatcher doesn't do that.</p>
     </section>
 
     <div id="start-panel">
@@ -50,7 +52,7 @@
         <li>Your code is (click it to copy)<br><button id="code" class="code" type="button"></button></li>
         <li>Open GitHub, paste the code and approve CRMatcher.</li>
       </ol>
-      <p class="act-note">GitHub will also say "Act on your behalf". It says that for apps like this one, but CRMatcher only has permission to read.</p>
+      <p class="act-note">GitHub will also say "Act on your behalf". CRMatcher does that only when you click Take review, Release or Save.</p>
       <div class="actions">
         <button id="copy-open" class="button strong" type="button">Copy code and open GitHub</button>
         <button id="copy" class="button" type="button">Copy code</button>
@@ -66,6 +68,9 @@
       <div class="account">
         <img id="my-avatar" class="avatar" alt="" hidden>
         <span id="my-name" dir="auto"></span>
+        <span id="my-role" class="role" hidden></span>
+        <button id="open-settings" class="text-button" type="button">Notifications</button>
+        <button id="open-team" class="text-button" type="button" hidden>Team</button>
         <button id="sign-out" class="text-button" type="button">Sign out</button>
         <button class="button theme-button" type="button"></button>
       </div>
@@ -73,9 +78,57 @@
 
     <p id="unsaved" class="quiet" hidden>Windows could not encrypt your sign-in, so it is not saved. You will sign in again next time.</p>
 
+    <section id="ask" class="ask" aria-labelledby="ask-title" hidden>
+      <h2 id="ask-title">Get notifications?</h2>
+      <p>CRMatcher keeps running near the clock when you close the window, and starts with Windows.</p>
+      <p id="ask-what"></p>
+      <ul id="ask-projects" class="follow"></ul>
+      <p id="ask-error" class="error" role="alert"></p>
+      <div class="actions">
+        <button id="ask-on" class="button strong" type="button">Turn on</button>
+        <button id="ask-off" class="button" type="button">Not now</button>
+      </div>
+    </section>
+
+    <main id="settings" class="picker" hidden>
+      <h1>Notifications</h1>
+      <p class="quiet">You hear about new pull requests, review requests, and reviews of your own pull requests. Never about what you did yourself.</p>
+      <ul class="follow">
+        <li><label><input id="set-notifications" type="checkbox"> <span>Notifications</span></label>
+          <p class="quiet">CRMatcher keeps running near the clock when you close the window.</p></li>
+        <li><label><input id="set-start" type="checkbox"> <span>Start with Windows</span></label></li>
+      </ul>
+      <h2>Projects</h2>
+      <ul id="settings-projects" class="follow"></ul>
+      <p id="settings-error" class="error" role="alert"></p>
+      <div class="actions"><button id="settings-close" class="button" type="button">Done</button></div>
+    </main>
+
+    <main id="team" class="picker" hidden>
+      <h1>Team</h1>
+      <p class="quiet">Juniors can take the first review. Seniors can take both. Save writes the levels to <span id="team-path"></span>, where everyone who can see the project can see them.</p>
+      <p id="team-problem" class="notice" hidden></p>
+      <ul id="people" class="people"></ul>
+      <p><a id="people-link" target="_blank" rel="noopener noreferrer">Add or remove people on GitHub</a></p>
+      <p id="team-error" class="error" role="alert"></p>
+      <section id="team-replace" class="ask" aria-labelledby="replace-title" hidden>
+        <h2 id="replace-title">Replace the team file?</h2>
+        <p>CRMatcher can't read the file that is there now. Everything in it will be replaced by the levels above. The old one stays only in the project's history on GitHub.</p>
+        <div class="actions">
+          <button id="replace-yes" class="button strong" type="button">Replace the file</button>
+          <button id="replace-no" class="button" type="button">Cancel</button>
+        </div>
+      </section>
+      <p id="team-status" class="quiet" role="status"></p>
+      <div class="actions">
+        <button id="team-save" class="button strong" type="button">Save</button>
+        <button id="team-close" class="button" type="button">Close</button>
+      </div>
+    </main>
+
     <main id="picker" class="picker" hidden>
       <h1>Choose a project</h1>
-      <p class="quiet">These are the projects CRMatcher may read. The owner adds them on GitHub.</p>
+      <p class="quiet">These are the projects CRMatcher can use. The owner adds them on GitHub.</p>
       <p id="picker-error" class="error" role="alert"></p>
       <p id="no-projects" hidden>CRMatcher has no projects yet. Add one on GitHub, then come back here.</p>
       <ul id="projects"></ul>
@@ -101,12 +154,17 @@
 
       <p id="notice" class="notice" role="alert" hidden></p>
 
+      <div id="hint" class="hint" hidden>
+        <span id="hint-text"></span>
+        <button id="hint-team" class="text-button" type="button">Open Team</button>
+      </div>
+
       <div id="headings" class="chain headings" aria-hidden="true" hidden>
         <span>Pull request</span><span></span><span>First reviewer</span><span></span><span>Second reviewer</span>
       </div>
       <ol id="rows"></ol>
       <p id="empty" class="empty" hidden></p>
-      <p id="note" class="note quiet" hidden>Reviewers come from GitHub. A review you take here is saved only on this computer, so your teammates don't see it.</p>
+      <p id="note" class="note quiet" hidden>Reviewers come from GitHub. Take review adds you there, so your teammates see it too. <span id="note-levels" hidden>The second review is for seniors.</span></p>
     </main>
   </div>
 

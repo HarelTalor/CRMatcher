@@ -8,8 +8,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
-const { app, protocol, safeStorage } = require('electron');
+const { powerMonitor, app, protocol, safeStorage } = require('electron');
 const { start } = require('../src/app');
+const { getSha } = require('../src/team');
 
 app.setPath('userData', process.env.CRM_TEST_DATA || fs.mkdtempSync(path.join(os.tmpdir(), 'crmatcher-test-')));
 const shots = path.join(__dirname, '..', 'shots');
@@ -18,9 +19,10 @@ fs.mkdirSync(shots);
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 const user = (login, type = 'User') => ({ login, type, avatar_url: 'https://avatars.githubusercontent.com/u/' + login.length });
+const PEOPLE = [['avi-t', { admin: true, push: true }], ['dan-l', { push: true }], ['maya-r', { push: true }], ['a-very-long-username-with-39-characters', { push: true }], ['viewer', { pull: true }], ['robot', { push: true }, 'Bot']];
 const TITLES = ['Fix sign-in on slow connections', 'Add search to the orders page', 'תיקון יישור בטבלת הלקוחות', 'Move settings into their own page', '<img src=x onerror=alert(1)> in a title'];
 const REVIEWS = [[['dan-l', 'APPROVED']], [['maya-r', 'CHANGES_REQUESTED']], [['noa-k', 'APPROVED'], ['yossi-b', 'APPROVED']], [['dan-l', 'COMMENTED']], [['dan-l', 'COMMENTED']]];
-const fake = { approve: false, count: 5, token: 1, projects: ['my-team/my-project', 'my-team/website'], refuse: null, calls: [], opened: [] };
+const fake = { approve: false, count: 5, token: 1, projects: ['my-team/my-project', 'my-team/website'], refuse: null, calls: [], opened: [], added: new Set(), permission: 'write', full: null, slow: 0, bodies: [], shown: [], admin: true, team: null, saves: [], starts: [], autostart: { has: () => true, set: on => fake.starts.push(on) } };
 
 async function fakeFetch(url, options) {
   const { pathname, origin } = new URL(url);
@@ -37,18 +39,50 @@ async function fakeFetch(url, options) {
   if (options.headers.Authorization !== `Bearer ghu_secret${fake.token}` || fake.refuse === 'refresh') return json({}, 401);
   if (fake.refuse === 'once') { fake.refuse = null; return json({}, 401); }
   if (pathname === '/user') return json({ login: 'avi-t', name: 'Avi', avatar_url: '' });
-  if (pathname === '/user/installations') return json({ installations: [{ id: 7 }] });
-  if (pathname === '/user/installations/7/repositories') return json({ repositories: fake.projects.map(full_name => ({ full_name })) });
-  const review = pathname.match(/pulls\/(\d+)\/reviews$/);
-  if (review) return json(REVIEWS[(200 - review[1]) % 5].map(([login, state]) => ({ user: user(login), state })));
-  if (pathname.endsWith('/pulls')) {
-    return json(Array.from({ length: fake.count }, (_, i) => ({
-      number: 200 - i, title: TITLES[i % 5], user: user('noa-k'), draft: false,
-      created_at: new Date(Date.now() - i * 5 * 3600e3).toISOString(),
-      requested_reviewers: i % 5 === 0 ? [user('avi-t')] : i % 5 === 3 ? [user('maya-r')] : i % 5 === 4 ? [user('dan-l')] : [],
-    })));
+  if (pathname === '/user/installations') return json({ installations: [{ id: 7, account: { login: 'my-team' }, permissions: { pull_requests: fake.permission, single_file: 'write' }, single_file_paths: ['crmatcher-database/team.json'] }] });
+  if (pathname === '/user/installations/7/repositories') return json({ repositories: fake.projects.map((full_name, i) => ({ full_name, permissions: { admin: i === 0, push: true, pull: true } })) });
+  if (pathname === '/repos/my-team/my-project') return json({ permissions: { admin: fake.admin, push: true } });
+  if (pathname.endsWith('/collaborators')) return json(PEOPLE.map(([login, permissions, type]) => ({ ...user(login, type), permissions })));
+  if (pathname.endsWith('/contents/crmatcher-database/team.json')) {
+    if (fake.refuse === options.method) return json({ message: 'Resource not accessible <b>by</b> integration' }, 403);
+    const sha = fake.team && getSha(Buffer.from(fake.team));
+    if (options.method === 'GET') return fake.team === null ? json({}, 404) : json({ type: 'file', encoding: 'base64', content: Buffer.from(fake.team).toString('base64'), sha });
+    const body = JSON.parse(options.body);
+    fake.saves.push(body);
+    await new Promise(resolve => setTimeout(resolve, fake.slow));
+    if ((body.sha || null) !== sha) return json({}, sha ? 409 : 422);
+    fake.team = String(Buffer.from(body.content, 'base64'));
+    return json({}, 201);
   }
+  const review = pathname.match(/pulls\/(\d+)\/reviews$/);
+  if (review) return json((REVIEWS[(200 - review[1]) % 5] || []).map(([login, state]) => ({ user: user(login), state })));
+  const change = pathname.match(/pulls\/(\d+)\/requested_reviewers$/);
+  if (change && ['POST', 'DELETE'].includes(options.method)) {
+    fake.bodies.push(options.body);
+    await new Promise(resolve => setTimeout(resolve, fake.slow));
+    if (fake.permission !== 'write') return json({}, 403);
+    fake.added[options.method === 'POST' ? 'add' : 'delete'](Number(change[1]));
+    return json(pullItem(200 - change[1]), options.method === 'POST' ? 201 : 200);
+  }
+  const single = pathname.match(/pulls\/(\d+)$/);
+  if (single) return json(pullItem(200 - single[1]));
+  if (pathname.endsWith('/events')) return json([]);
+  if (pathname.endsWith('/pulls')) return json([...(fake.extra || []), ...Array.from({ length: fake.count }, (_, i) => pullItem(i))]);
   return json({}, 404);
+}
+
+const started = Date.now();
+function pullItem(i) {
+  const number = 200 - i;
+  const asked = i % 5 === 0 ? ['avi-t'] : i % 5 === 3 ? ['maya-r'] : i % 5 === 4 ? ['dan-l'] : [];
+  if (fake.added.has(number)) asked.push('avi-t');
+  if (fake.full === number) asked.push('dan-l', 'yossi-b');
+  return {
+    number, title: TITLES[i % 5], user: user('noa-k'), draft: false, state: 'open',
+    created_at: new Date(started - i * 5 * 3600e3).toISOString(),
+    updated_at: new Date(started - i * 5 * 3600e3).toISOString(),
+    requested_reviewers: asked.map(login => user(login)),
+  };
 }
 
 const updater = Object.assign(new EventEmitter(), { checks: 0, answer: async () => ({ isUpdateAvailable: false }), checkForUpdates() { this.checks++; return this.answer(); }, quits: 0, quitAndInstall() { this.quits++; } });
@@ -56,12 +90,15 @@ const updater = Object.assign(new EventEmitter(), { checks: 0, answer: async () 
 async function main() {
   const win = await start({
     version: '1.2.3',
+    appId: 'io.github.hareltalor.crmatcher.check', autostart: fake.autostart, showNotification: item => fake.shown.push(item), updateDelay: 300,
     clientId: 'Iv1.test', appSlug: 'crmatcher-test', fetch: fakeFetch, safeStorage,
     openExternal: url => fake.opened.push(url), copyText: async text => { if (fake.refuse === 'copy') throw new Error('no'); fake.copied = text; }, getUpdater: () => updater,
   });
   // Made-up profile pictures, so the page does not go to the internet for them
   protocol.handle('https', request => new Response(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="hsl(${new URL(request.url).pathname.length * 67 + request.url.at(-1) * 50} 60% 55%)"/><circle cx="4" cy="3" r="1.6" fill="white"/><rect x="1.5" y="5" width="5" height="4" rx="2" fill="white"/></svg>`, { headers: { 'Content-Type': 'image/svg+xml' } }));
   const messages = [];
+  const problems = [];
+  console.error = (...values) => problems.push(values.join(' '));
   let toast;
   win.webContents.on('console-message', event => messages.push(event.message));
   const js = code => win.webContents.executeJavaScript(code, true);
@@ -134,9 +171,9 @@ async function main() {
   assert.equal(await js('document.getElementById("code").textContent'), 'WDJB-MJHT');
   assert.ok(await js('document.querySelector(".privacy").checkVisibility() && document.documentElement.scrollHeight <= innerHeight'), 'the code screen fits');
   await shot('2-code');
-  await click('copy-open');
   // Someone may be using this computer: only the focus changes made below count
   await js(`for (const type of ["blur", "focus"]) window.addEventListener(type, event => { if (event.isTrusted) event.stopImmediatePropagation(); }, true)`);
+  await click('copy-open');
   toast = 'document.getElementById("toast").checkVisibility({ visibilityProperty: true }) && document.getElementById("toast").textContent === "Copied code"';
   await until(toast);
   await shot('13-copied');
@@ -196,12 +233,281 @@ async function main() {
   await shot('4-board');
   step('approving signs in, and picking a project shows its pull requests');
 
-  await js('document.querySelector("#rows button.box").click()');
-  await until('document.getElementById("rows").innerText.includes("Taken by you")');
+  // Zoom. Text may only be shortened where the page means it to be, and nothing may lie under the buttons.
+  const factor = () => Math.round(win.webContents.getZoomFactor() * 100);
+  const zoomTo = async percent => {
+    await js(`github.setZoom(${percent})`);
+    await until(`document.getElementById("zoom-reset").textContent === "${percent}%"`);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(factor(), percent);
+  };
+  const layout = () => js(`(() => {
+    scrollTo(0, document.body.scrollHeight);
+    const zoom = document.querySelector('.zoom').getBoundingClientRect(), problems = [];
+    if (document.documentElement.scrollWidth > innerWidth) problems.push('wider than the window: ' + document.documentElement.scrollWidth + ' > ' + innerWidth);
+    if (zoom.left < 0 || zoom.right > innerWidth || zoom.bottom > innerHeight) problems.push('zoom buttons outside');
+    for (const e of document.querySelectorAll('.box, .button, .privacy, .code, .note, .title, .state, .act-note, #sign-in, .version, .version > *, .row-message, .ask, .role, .follow label, .follow label > *, .people li, .people li > *, .people label, #team p, .hint, .hint > *, .row-need, .row-need > *')) {
+      if (!e.checkVisibility()) continue;
+      const r = e.getBoundingClientRect(), v = document.querySelector('.version').getBoundingClientRect();
+      if (!e.closest('.version') && r.bottom > v.top + 0.5 && r.top < v.bottom - 0.5 && r.left < v.right && r.right > v.left) problems.push('over the version: ' + e.className + ' ' + (r.bottom - v.top));
+      if (r.right > innerWidth + 1 || r.left < -1 || (!e.matches('.title') && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline')) problems.push('cut off: ' + e.className + ' ' + e.innerText.slice(0, 30) + ' ' + e.scrollWidth + ' in ' + e.clientWidth + ', parent ' + e.parentElement.parentElement.parentElement.clientWidth);
+      if (r.bottom > zoom.top && r.right > zoom.left && r.top < zoom.bottom) problems.push('under the buttons: ' + e.className);
+    }
+    scrollTo(0, 0);
+    return problems;
+  })()`);
+  const checkLayouts = async name => {
+    for (const size of [[1180, 860], [380, 480]]) {
+      win.setSize(...size);
+      for (const percent of [50, 100, 200]) {
+        await zoomTo(percent);
+        assert.deepEqual(await layout(), [], `${name} at ${percent}% in ${size}`);
+      }
+    }
+    win.setSize(1180, 860);
+    await zoomTo(100);
+  };
+  // The question about notifications
+  await until(shown('ask'));
+  const boxesIn = list => js(`[...document.querySelectorAll("#${list} li")].map(li => [...li.querySelectorAll("label")].map(label => (label.querySelector("input").checked ? "[x] " : "[ ] ") + label.innerText.replace(/\\s+/g, " ").trim()))`);
+  assert.equal(await js('document.getElementById("my-role").textContent'), 'Team leader');
+  assert.deepEqual(await boxesIn('ask-projects'), [['[x] my-team/my-project Team leader', '[x] Everything: also all reviews, and what is merged or closed'], ['[x] my-team/website Developer']]);
+  await shot('18-question');
+  await checkLayouts('question');
+  assert.deepEqual(fake.starts, []);
+  await js('document.querySelectorAll("#ask-projects input")[2].click()');
+  await until('!document.querySelectorAll("#ask-projects input")[2].checked && !following[1].ticked');
+  await click('ask-on');
+  await until(`!(${shown('ask')})`);
+  assert.deepEqual(fake.starts, [true]);
+  const news = path.join(app.getPath('userData'), 'news.json');
+  for (let i = 0; i < 60 && !fs.existsSync(news); i++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(news)).projects), ['my-team/my-project']);
+  assert.deepEqual(fake.shown, []);
+  fake.extra = [{ ...pullItem(0), number: 201, title: 'Brand <b>new</b>', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), requested_reviewers: [] }];
+  for (let i = 0; i < 60 && !fake.shown.length; i++) {
+    powerMonitor.emit('resume'); // Checks now, unless a check is still running
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(fake.shown.map(({ title, body }) => [title, body]), [['noa-k opened a pull request', 'Brand <b>new</b>\n#201 in my-team/my-project']]);
+  fake.shown[0].onClick();
+  assert.equal(fake.opened.at(-1), 'https://github.com/my-team/my-project/pull/201');
+  fake.extra = null;
+  // The same check brings new levels to the board: dan and maya are juniors, so a senior is still needed
+  const checkNow = async code => {
+    for (let i = 0; i < 60 && !await js(code); i++) {
+      powerMonitor.emit('resume');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(await js(code), code);
+  };
+  assert.ok(await js(`${shown('hint')} && ${shown('open-team')}`));
+  fake.team = '{"version":1,"levels":{}}';
+  await checkNow('document.getElementById("hint").hidden && !!document.querySelector("#pull-197 .row-need button")');
+  fake.team = null;
+  await checkNow('!document.getElementById("hint").hidden && !document.querySelector(".row-need")');
+  step('the question turns notifications on, and a new pull request notifies');
+
+  await click('open-settings');
+  await until(`${shown('settings')} && document.querySelectorAll("#settings-projects input").length === 3`);
+  assert.deepEqual(await js('["set-notifications", "set-start"].map(id => document.getElementById(id).checked)'), [true, true]);
+  await shot('19-settings');
+  await checkLayouts('settings');
+  await js('document.querySelectorAll("#settings-projects input")[1].click()');
+  await until('!following[0].everything');
+  await click('set-start');
+  await until('!document.getElementById("set-start").checked');
+  await click('set-notifications');
+  await until('document.getElementById("set-start").disabled');
+  assert.deepEqual(fake.starts, [true, false, false]);
+  assert.ok(!fs.existsSync(news)); // Turned off: nothing is remembered
+  await click('settings-close');
+  await until(`${shown('board')} && !(${shown('ask')})`);
+  step('the settings change projects, everything, the start with Windows and notifications');
+
+  // Take review: 199 has one reviewer, 196 has one and is used for the problems
+  const boxes = number => js(`[...document.querySelectorAll("#pull-${number} .box:not(.pull)")].map(box => box.innerText.replace(/\\n/g, " ") + " | " + box.className)`);
+  const button = number => `document.querySelector("#pull-${number} button")`;
+  assert.equal(await js('localStorage.getItem("crmatcher_claims_v1")'), null);
+  assert.ok(!await js('document.querySelector("#pull-200 button")')); // Asked by someone else, so no Release
+  fake.slow = 300;
+  await js(`${button(199)}.focus(); ${button(199)}.click(); ${button(199)}.click()`);
+  assert.equal((await boxes(199))[1], 'Adding you… | box second free');
+  assert.equal(await js(`${button(199)}.getAttribute("aria-disabled")`), 'true');
+  await until('document.querySelector("#pull-199 .second.waiting")');
+  assert.deepEqual(await boxes(199), ['maya-r Asked for changes | box first changes', 'Avi Waiting for review Release | box second waiting']);
+  assert.deepEqual(fake.bodies, ['{"reviewers":["avi-t"]}']);
+  assert.equal(await js('document.activeElement.innerText'), 'Release');
+  await shot('16-taken');
+  await click('refresh');
+  await until('!loading && document.querySelector("#pull-199 .second button")', 'Release is still there after Refresh');
+  await js(`${button(199)}.click()`);
+  await until(`${button(199)}?.innerText === "Take review"`);
+  assert.equal(fake.bodies.length, 2);
+  assert.equal(await js('localStorage.getItem("crmatcher_taken_v1")'), '{}');
+  // A refresh that started before the change must not undo what is shown
+  await js(`${button(199)}.click(); load()`);
+  await until('!loading && document.querySelector("#pull-199 .second button")?.innerText === "Release"');
+  await js(`${button(199)}.click()`);
+  await until(`${button(199)}?.innerText === "Take review"`);
+  step('Take review and Release change GitHub, and show what it says');
+
+  fake.slow = 0;
+  fake.permission = 'read';
+  const sent = fake.bodies.length;
+  await js(`${button(199)}.click()`);
+  await until('document.querySelector("#pull-199 .row-message")?.innerText.includes("approve the new permission")');
+  assert.equal((await boxes(199))[1], 'Take review | box second free');
+  assert.equal(fake.bodies.length, sent + 1);
+  await shot('17-not-approved');
+  await checkLayouts('message in a row');
+  fake.permission = 'write';
+  fake.full = 199;
+  await js(`${button(199)}.click()`);
+  await until('document.querySelector("#pull-199 .row-message")?.innerText.includes("Two other people")');
+  assert.equal(fake.bodies.length, sent + 1);
+  assert.ok(!await js(button(199)));
+  fake.full = null;
+  await click('refresh');
+  await until('!loading && !document.querySelector(".row-message")');
+  step('problems are explained in the row, and a full pull request is not changed');
+
+  // Team: who is junior and who is senior
+  const names = number => js(`[...document.querySelectorAll("#pull-${number} .box:not(.pull)")].map(box => (box.querySelector(".name") || box.lastChild).textContent)`);
+  const radio = (login, level) => `[...document.querySelectorAll("#people input")].find(input => input.dataset.focus === "level ${level} ${login}")`;
+  const people = () => js('[...document.querySelectorAll("#people li")].map(li => [...li.querySelectorAll(".who, .role, .changed, span.levels, label")].filter(e => e.checkVisibility()).map(e => e.innerText + (e.querySelector("input")?.checked ? " [x]" : "")).join(", "))');
+  assert.deepEqual(await names(196), ['dan-l', 'Take review']);
+  await shot('20-hint');
+  await checkLayouts('hint');
+  await click('hint-team');
+  await until(`${shown('team')} && document.querySelectorAll("#people li").length === 5`);
+  assert.deepEqual((await people()).slice(1, 4), ['avi-t, Team leader, Always senior', 'dan-l, Developer, Junior [x], Senior', 'maya-r, Developer, Junior [x], Senior']);
+  assert.equal(await js('document.getElementById("team-status").textContent'), 'Nothing is saved yet.');
+  await js(`${radio('dan-l', 'senior')}.click(); ${radio('viewer', 'senior')}.click()`);
+  assert.equal((await people())[2], 'dan-l, Developer, Not saved, Junior, Senior [x]');
+  assert.equal(await js('document.getElementById("team-status").textContent'), '2 changes are not saved yet.');
+  // Someone who left the project takes their unsaved choice along
+  const viewer = PEOPLE.splice(PEOPLE.findIndex(([login]) => login === 'viewer'), 1);
+  await click('team-close');
+  await click('open-team');
+  await until('document.getElementById("team-status").textContent === "1 change is not saved yet."');
+  PEOPLE.push(...viewer);
+  await click('team-close');
+  await click('open-team');
+  await until('document.querySelectorAll("#people li").length === 5');
+  await shot('21-team');
+  await checkLayouts('team');
+  // Closing keeps what was picked
+  await click('team-close');
+  assert.equal(await js('document.getElementById("open-team").textContent'), 'Team (not saved)');
+  await click('open-team');
+  await until('document.getElementById("team-status").textContent === "1 change is not saved yet."');
+  assert.deepEqual(fake.saves, []);
+  // GitHub refuses the save
+  fake.refuse = 'PUT';
+  await click('team-save');
+  await until('document.getElementById("team-error").textContent.startsWith("GitHub refused saving crmatcher-database/team.json (403: Resource not accessible <b>by</b> integration). Nothing was saved.")');
+  assert.equal(await js('document.getElementById("team-status").textContent'), '1 change is not saved yet.');
+  await shot('26-save-refused');
+  // The reason is still there after closing and opening
+  await click('team-close');
+  await click('open-team');
+  await until('document.getElementById("team-status").textContent.startsWith("1 change")');
+  assert.ok(await js('document.getElementById("team-error").textContent.startsWith("GitHub refused saving")'));
+  await checkLayouts('refused save');
+  // GitHub refuses the reading: the board works as without levels
+  fake.refuse = 'GET';
+  await click('team-close');
+  await click('refresh');
+  await until('!loading && document.getElementById("hint-text").textContent.includes("let CRMatcher read")');
+  assert.deepEqual(await names(196), ['dan-l', 'Take review']);
+  assert.ok(await js('document.getElementById("notice").hidden'));
+  await click('hint-team');
+  await until('document.getElementById("team-problem").textContent.startsWith("GitHub refused reading crmatcher-database/team.json (403: Resource")');
+  await checkLayouts('refused reading');
+  fake.refuse = null;
+  await click('team-close');
+  await click('open-team');
+  await until('document.getElementById("team-problem").hidden && document.getElementById("team-status").textContent.startsWith("1 change")');
+  // Someone else was faster
+  fake.team = '{"version":1,"levels":{"maya-r":"senior"}}';
+  await click('team-save');
+  await until('document.getElementById("team-error").textContent.includes("in the meantime")');
+  assert.deepEqual((await people()).slice(2, 4), ['dan-l, Developer, Not saved, Junior, Senior [x]', 'maya-r, Developer, Junior, Senior [x]']);
+  assert.deepEqual(fake.saves, []);
+  await checkLayouts('team with a message');
+  await js(`${radio('maya-r', 'junior')}.click()`);
+  await js('document.getElementById("team-save").click(); document.getElementById("team-save").click()');
+  assert.ok(await js('[...document.querySelectorAll("#people input")].every(input => input.disabled)'));
+  await until('document.getElementById("team-status").textContent === "Saved."');
+  assert.equal(fake.saves.length, 1);
+  assert.deepEqual(JSON.parse(fake.team), { version: 1, levels: { 'avi-t': 'senior', 'dan-l': 'senior', 'maya-r': 'junior' } });
+  await click('people-link');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(fake.opened.at(-1), 'https://github.com/my-team/my-project/settings/access');
+  await click('team-close');
+  await until(`${shown('board')} && !(${shown('hint')})`);
+  assert.deepEqual([await names(200), await names(199), await names(197), await names(196)],
+    [['dan-l', 'Avi'], ['maya-r', 'Take review'], ['maya-r', 'dan-l'], ['Take review', 'dan-l']]);
+  await shot('22-levels');
+  step('a team leader sets the levels, and the boxes follow them');
+
+  fake.team = '{"version":9}';
+  await click('refresh');
+  await until(`!loading && ${shown('hint')}`);
+  assert.deepEqual(await names(196), ['dan-l', 'Take review']);
+  await click('hint-team');
+  await until(shown('team-problem'));
+  await click('team-save');
+  await until(shown('team-replace'));
+  assert.equal(fake.saves.length, 1);
+  await shot('23-replace');
+  await checkLayouts('replace question');
+  await click('replace-no');
+  assert.ok(!await js(shown('team-replace')));
+  await click('team-save');
+  await until(shown('team-replace'));
+  await click('replace-yes');
+  await until('document.getElementById("team-status").textContent === "Saved."');
+  assert.deepEqual(JSON.parse(fake.team), { version: 1, levels: { 'avi-t': 'senior' } });
+  await click('team-close');
+  assert.deepEqual(await names(197), ['dan-l', 'maya-r']);
+  assert.ok(await js('document.querySelector("#pull-197 .row-need").innerText.includes("A senior is still needed.")'));
+  await shot('24-senior-needed');
+  await checkLayouts('senior needed');
+  await js('document.querySelector("#pull-197 .row-need button").click()');
+  await until('document.querySelector("#pull-197 .second .name")?.innerText === "Avi" && !document.querySelector("#pull-197 .row-need")');
+  assert.deepEqual(await names(197), ['dan-l', 'Avi']);
+  await js('document.querySelector("#pull-197 .second button").click()');
+  await until('!!document.querySelector("#pull-197 .row-need button")');
+  step('a broken file is replaced only after a question, and a senior can join two juniors');
+
+  // The same board for a junior
+  fake.admin = false;
+  fake.team = '{"version":1,"levels":{"dan-l":"senior"}}';
+  await click('refresh');
+  await until('!loading && document.getElementById("open-team").hidden');
+  assert.deepEqual([await names(199), await names(196)], [['maya-r', 'Needs a senior'], ['Take review', 'dan-l']]);
+  assert.ok(await js(`!document.querySelector("#pull-199 button") && !(${shown('hint')}) && ${shown('note-levels')}`));
+  await shot('25-junior');
+  await checkLayouts('junior');
+  // The levels changed after the board was drawn: nothing is sent, and the board follows
+  fake.team = '{"version":1,"levels":{}}';
+  const asked = fake.bodies.length;
+  await js('document.querySelector("#pull-196 button").click()');
+  await until('document.querySelector("#pull-196 .row-message")?.innerText.includes("Only a senior")');
+  assert.equal(fake.bodies.length, asked);
+  assert.deepEqual(await names(196), ['dan-l', 'Needs a senior']);
+  fake.admin = true;
+  fake.team = null;
+  await click('refresh');
+  await until(`!loading && ${shown('hint')}`);
+  step('a junior is offered only the first review');
+
   await js('document.querySelector("#rows .title").click()');
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(fake.opened.at(-1), 'https://github.com/my-team/my-project/pull/200');
-  step('Take review works, and a title opens on GitHub');
+  step('a title opens on GitHub');
 
   await js('document.querySelector("#board-screen .theme-button").click()');
   fake.count = 20;
@@ -237,40 +543,6 @@ async function main() {
   assert.ok(await js('document.documentElement.scrollWidth <= innerWidth'));
   win.setSize(1180, 860);
 
-  // Zoom. Text may only be shortened where the page means it to be, and nothing may lie under the buttons.
-  const factor = () => Math.round(win.webContents.getZoomFactor() * 100);
-  const zoomTo = async percent => {
-    await js(`github.setZoom(${percent})`);
-    await until(`document.getElementById("zoom-reset").textContent === "${percent}%"`);
-    await new Promise(resolve => setTimeout(resolve, 120));
-    assert.equal(factor(), percent);
-  };
-  const layout = () => js(`(() => {
-    scrollTo(0, document.body.scrollHeight);
-    const zoom = document.querySelector('.zoom').getBoundingClientRect(), problems = [];
-    if (document.documentElement.scrollWidth > innerWidth) problems.push('wider than the window: ' + document.documentElement.scrollWidth + ' > ' + innerWidth);
-    if (zoom.left < 0 || zoom.right > innerWidth || zoom.bottom > innerHeight) problems.push('zoom buttons outside');
-    for (const e of document.querySelectorAll('.box, .button, .privacy, .code, .note, .title, .state, .act-note, #sign-in, .version, .version > *')) {
-      if (!e.checkVisibility()) continue;
-      const r = e.getBoundingClientRect(), v = document.querySelector('.version').getBoundingClientRect();
-      if (!e.closest('.version') && r.bottom > v.top + 0.5 && r.top < v.bottom - 0.5 && r.left < v.right && r.right > v.left) problems.push('over the version: ' + e.className + ' ' + (r.bottom - v.top));
-      if (r.right > innerWidth + 1 || r.left < -1 || (!e.matches('.title') && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline')) problems.push('cut off: ' + e.className + ' ' + e.innerText.slice(0, 30) + ' ' + e.scrollWidth + ' in ' + e.clientWidth + ', parent ' + e.parentElement.parentElement.parentElement.clientWidth);
-      if (r.bottom > zoom.top && r.right > zoom.left && r.top < zoom.bottom) problems.push('under the buttons: ' + e.className);
-    }
-    scrollTo(0, 0);
-    return problems;
-  })()`);
-  const checkLayouts = async name => {
-    for (const size of [[1180, 860], [380, 480]]) {
-      win.setSize(...size);
-      for (const percent of [50, 100, 200]) {
-        await zoomTo(percent);
-        assert.deepEqual(await layout(), [], `${name} at ${percent}% in ${size}`);
-      }
-    }
-    win.setSize(1180, 860);
-    await zoomTo(100);
-  };
   const steps = [50, 67, 80, 90, 100, 110, 125, 150, 175, 200];
   for (const percent of [110, 125, 150, 175, 200]) { await click('zoom-in'); await until(`zoom === ${percent}`); assert.equal(factor(), percent); }
   assert.ok(await js('document.getElementById("zoom-in").disabled'));
@@ -357,10 +629,12 @@ async function main() {
   assert.ok(!fs.existsSync(file));
   step('signing in again and signing out works');
 
-  const odd = fake.calls.filter(call => !/^(GET https:\/\/api\.github\.com\/|POST https:\/\/github\.com\/login\/)/.test(call));
+  const odd = fake.calls.filter(call => !/^(GET https:\/\/api\.github\.com\/|POST https:\/\/github\.com\/login\/|(POST|DELETE) https:\/\/api\.github\.com\/repos\/my-team\/my-project\/pulls\/(199|197)\/requested_reviewers$|PUT https:\/\/api\.github\.com\/repos\/my-team\/my-project\/contents\/crmatcher-database\/team\.json$)/.test(call));
   assert.deepEqual(odd, []);
+  assert.deepEqual(problems.filter(text => text.startsWith('Check for news')), []);
+  assert.ok(fake.bodies.every(body => body === '{"reviewers":["avi-t"]}'));
   console.log(`Page messages: ${JSON.stringify(messages)}`);
 }
 
-const limit = setTimeout(() => { console.error('Took too long'); app.exit(1); }, 60000);
-main().then(() => 0, error => { console.error(error); return 1; }).then(code => { clearTimeout(limit); app.exit(code); });
+const limit = setTimeout(() => { console.error('Took too long'); app.exit(1); }, 120000);
+main().then(() => 0, error => { console.log(error); return 1; }).then(code => { clearTimeout(limit); app.exit(code); });

@@ -7,6 +7,14 @@
   StrCpy $isForceCurrentInstall "1"
 !macroend
 
+# Uninstalling also removes the start with Windows (see src/main.js). An update keeps it.
+!macro customUnInstall
+  ${IfNot} ${isUpdated}
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCT_NAME}"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${PRODUCT_NAME}"
+  ${EndIf}
+!macroend
+
 !ifndef BUILD_UNINSTALLER
 
 !include nsDialogs.nsh
