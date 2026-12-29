@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CRMatcher</title>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="style.css">
+  <script src="page.js" defer></script>
+</head>
+<body>
+
+  <section id="update" class="update" aria-label="Update" hidden>
+    <div role="status">
+      <strong id="update-title"></strong>
+      <p id="update-notes" dir="auto"></p>
+    </div>
+    <button id="update-restart" class="button strong" type="button">Restart to update</button>
+  </section>
+
+  <main id="connect-screen" class="page connect" hidden>
+    <header class="top">
+      <span class="brand">CRMatcher</span>
+      <button class="button theme-button" type="button"></button>
+    </header>
+    <h1>See who is reviewing each pull request</h1>
+    <p class="lead quiet">Sign in with GitHub and pick a project. CRMatcher shows its open pull requests and the first two reviewers of each one.</p>
+    <p id="connect-notice" class="notice" role="alert" hidden></p>
+
+    <div class="chain" aria-hidden="true">
+      <div class="box pull">PR name</div><div class="line"></div>
+      <div class="box first">First reviewer</div><div class="line"></div>
+      <div class="box second">Second reviewer</div>
+    </div>
+
+    <section class="privacy" aria-labelledby="privacy-title">
+      <h2 id="privacy-title">CRMatcher only reads:</h2>
+      <ul>
+        <li>Your name, username and profile picture</li>
+        <li>Open pull requests and their reviewers, only in projects the owner added to CRMatcher</li>
+      </ul>
+      <p><strong>It can't change anything on GitHub.</strong></p>
+    </section>
+
+    <div id="start-panel">
+      <button id="sign-in" class="button strong" type="button">Sign in with GitHub</button>
+    </div>
+    <div id="code-panel" hidden>
+      <ol class="steps">
+        <li>Your code is (click it to copy)<br><button id="code" class="code" type="button"></button></li>
+        <li>Open GitHub, paste the code and approve CRMatcher.</li>
+      </ol>
+      <p class="act-note">GitHub will also say "Act on your behalf". It says that for apps like this one, but CRMatcher only has permission to read.</p>
+      <div class="actions">
+        <button id="copy-open" class="button strong" type="button">Copy code and open GitHub</button>
+        <button id="copy" class="button" type="button">Copy code</button>
+        <button id="cancel" class="text-button" type="button">Cancel</button>
+      </div>
+      <p id="code-status" class="quiet" role="status"></p>
+    </div>
+  </main>
+
+  <div id="board-screen" class="page" hidden>
+    <header class="top">
+      <span class="brand">CRMatcher</span>
+      <div class="account">
+        <img id="my-avatar" class="avatar" alt="" hidden>
+        <span id="my-name" dir="auto"></span>
+        <button id="sign-out" class="text-button" type="button">Sign out</button>
+        <button class="button theme-button" type="button"></button>
+      </div>
+    </header>
+
+    <p id="unsaved" class="quiet" hidden>Windows could not encrypt your sign-in, so it is not saved. You will sign in again next time.</p>
+
+    <main id="picker" class="picker" hidden>
+      <h1>Choose a project</h1>
+      <p class="quiet">These are the projects CRMatcher may read. The owner adds them on GitHub.</p>
+      <p id="picker-error" class="error" role="alert"></p>
+      <p id="no-projects" hidden>CRMatcher has no projects yet. Add one on GitHub, then come back here.</p>
+      <ul id="projects"></ul>
+      <div class="actions">
+        <a id="install-link" class="button" target="_blank" rel="noopener noreferrer">Add projects on GitHub</a>
+        <button id="picker-reload" class="button" type="button">Check again</button>
+        <button id="picker-cancel" class="text-button" type="button">Cancel</button>
+      </div>
+    </main>
+
+    <main id="board" hidden>
+      <section class="project">
+        <div class="project-title">
+          <h1><a id="project-link" target="_blank" rel="noopener noreferrer"></a></h1>
+          <button id="change-project" class="text-button" type="button">Change project</button>
+          <button id="refresh" class="button" type="button">Refresh</button>
+        </div>
+        <div id="status" class="status quiet">
+          <span id="summary" role="status"></span>
+          <span id="checked"></span>
+        </div>
+      </section>
+
+      <p id="notice" class="notice" role="alert" hidden></p>
+
+      <div id="headings" class="chain headings" aria-hidden="true" hidden>
+        <span>Pull request</span><span></span><span>First reviewer</span><span></span><span>Second reviewer</span>
+      </div>
+      <ol id="rows"></ol>
+      <p id="empty" class="empty" hidden></p>
+      <p id="note" class="note quiet" hidden>Reviewers come from GitHub. A review you take here is saved only on this computer, so your teammates don't see it.</p>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+
+  <div class="zoom" role="group" aria-label="Zoom">
+    <button id="zoom-out" type="button" aria-label="Zoom out">&minus;</button>
+    <button id="zoom-reset" type="button" aria-label="Reset zoom to 100%">100%</button>
+    <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+  </div>
+
+</body>
+</html>
