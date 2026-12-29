@@ -257,8 +257,7 @@ a.button { display: inline-flex; align-items: center; text-decoration: none; }
 .connect:has(#code-panel:not([hidden])) h1 { margin-top: 0.5rem; }
 .connect:has(#code-panel:not([hidden])) .privacy { margin-top: 1.75rem; }
 
-/* Room at the end of every screen, so the zoom buttons never cover the last row */
-body { padding-bottom: 4.5rem; }
+body { display: flex; flex-direction: column; min-height: 100vh; }
 .connect, .picker { padding-bottom: 0; }
 .note { padding-bottom: 0.5rem; }
 .zoom {
@@ -291,6 +290,15 @@ body { padding-bottom: 4.5rem; }
   #rows .chain, .headings { --link: 1.5rem; }
   #rows .box:not(.pull) { padding-inline: 0.75rem; }
 }
+
+/* At the end of every screen, next to the zoom buttons. Tall enough that they never cover the last row. */
+.version {
+  margin: auto 0.9rem 0.9rem; padding-top: 1.75rem; max-width: calc(100% - 11.5rem); align-self: flex-start;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.75rem; font-size: 0.9rem;
+}
+.version .text-button { font-size: inherit; }
+.version .text-button:disabled { color: var(--faint); cursor: default; }
+@media (max-width: 30rem) { .version { margin-bottom: 3.6rem; padding-top: 1rem; max-width: none; } }
 
 .toast {
   position: fixed; left: 50%; bottom: 0.9rem; translate: -50% 0; max-width: calc(100% - 1.2rem);

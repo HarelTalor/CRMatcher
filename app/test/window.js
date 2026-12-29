@@ -51,10 +51,11 @@ async function fakeFetch(url, options) {
   return json({}, 404);
 }
 
-const updater = Object.assign(new EventEmitter(), { checkForUpdates: async () => null, quits: 0, quitAndInstall() { this.quits++; } });
+const updater = Object.assign(new EventEmitter(), { checks: 0, answer: async () => ({ isUpdateAvailable: false }), checkForUpdates() { this.checks++; return this.answer(); }, quits: 0, quitAndInstall() { this.quits++; } });
 
 async function main() {
   const win = await start({
+    version: '1.2.3',
     clientId: 'Iv1.test', appSlug: 'crmatcher-test', fetch: fakeFetch, safeStorage,
     openExternal: url => fake.opened.push(url), copyText: async text => { if (fake.refuse === 'copy') throw new Error('no'); fake.copied = text; }, getUpdater: () => updater,
   });
@@ -88,6 +89,34 @@ async function main() {
   assert.equal(await js('document.fonts.load("700 16px \\"Playpen Sans Hebrew\\"", "אa").then(fonts => fonts.length)'), 2);
   assert.ok(await js('document.querySelector(".privacy").checkVisibility()'));
   await shot('1-sign-in');
+
+  // The version, and looking for updates by hand
+  const status = text => until(`document.getElementById("update-status").textContent === ${JSON.stringify(text)}`);
+  assert.equal(await js('document.getElementById("version-text").textContent'), 'Version 1.2.3');
+  assert.equal(await js('document.getElementById("update-status").textContent'), '');
+  let finish;
+  updater.answer = () => new Promise(resolve => { finish = resolve; });
+  const before = updater.checks;
+  await js('github.checkForUpdates(); document.getElementById("check-updates").click(); document.getElementById("check-updates").click()');
+  await status('Checking…');
+  assert.ok(await js('document.getElementById("check-updates").disabled'));
+  assert.equal(updater.checks, before + 1);
+  finish({ isUpdateAvailable: false });
+  await status('You have the newest version.');
+  await shot('15-version');
+  updater.answer = async () => { throw new Error('offline'); };
+  await click('check-updates');
+  await status("Couldn't check for updates. Try again later.");
+  let fail;
+  updater.answer = async () => ({ isUpdateAvailable: true, downloadPromise: new Promise((resolve, reject) => { fail = reject; }) });
+  await click('check-updates');
+  await status('Downloading the new version…');
+  fail(new Error('offline'));
+  await status("Couldn't download the new version. Try again later.");
+  updater.answer = async () => ({ isUpdateAvailable: false });
+  await click('check-updates');
+  await status('You have the newest version.');
+  step('the version shows, and looking for updates by hand works');
 
   // The page is locked down
   assert.equal(await js('typeof require + typeof process + typeof module'), 'undefinedundefinedundefined');
@@ -221,11 +250,12 @@ async function main() {
     const zoom = document.querySelector('.zoom').getBoundingClientRect(), problems = [];
     if (document.documentElement.scrollWidth > innerWidth) problems.push('wider than the window: ' + document.documentElement.scrollWidth + ' > ' + innerWidth);
     if (zoom.left < 0 || zoom.right > innerWidth || zoom.bottom > innerHeight) problems.push('zoom buttons outside');
-    for (const e of document.querySelectorAll('.box, .button, .privacy, .code, .note, .title, .state, .act-note, #sign-in')) {
+    for (const e of document.querySelectorAll('.box, .button, .privacy, .code, .note, .title, .state, .act-note, #sign-in, .version, .version > *')) {
       if (!e.checkVisibility()) continue;
-      const r = e.getBoundingClientRect();
+      const r = e.getBoundingClientRect(), v = document.querySelector('.version').getBoundingClientRect();
+      if (!e.closest('.version') && r.bottom > v.top + 0.5 && r.top < v.bottom - 0.5 && r.left < v.right && r.right > v.left) problems.push('over the version: ' + e.className + ' ' + (r.bottom - v.top));
       if (r.right > innerWidth + 1 || r.left < -1 || (!e.matches('.title') && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline')) problems.push('cut off: ' + e.className + ' ' + e.innerText.slice(0, 30) + ' ' + e.scrollWidth + ' in ' + e.clientWidth + ', parent ' + e.parentElement.parentElement.parentElement.clientWidth);
-      if (r.bottom > zoom.top && r.right > zoom.left) problems.push('under the buttons: ' + e.className);
+      if (r.bottom > zoom.top && r.right > zoom.left && r.top < zoom.bottom) problems.push('under the buttons: ' + e.className);
     }
     scrollTo(0, 0);
     return problems;
@@ -303,7 +333,7 @@ async function main() {
         await click(id);
         await until('document.getElementById("toast").textContent !== ""');
         const covered = await js(`(() => { const r = e => e.getBoundingClientRect(), t = r(document.getElementById("toast"));
-          const bad = [...document.querySelectorAll("#code, #code-panel .actions > *, .zoom")].filter(e => { const o = r(e); return t.top < o.bottom && t.bottom > o.top && t.left < o.right && t.right > o.left; }).map(e => e.id || e.className);
+          const bad = [...document.querySelectorAll("#code, #code-panel .actions > *, .zoom, .version")].filter(e => { const o = r(e); return t.top < o.bottom && t.bottom > o.top && t.left < o.right && t.right > o.left; }).map(e => e.id || e.className);
           return t.left < 0 || t.right > innerWidth || t.top < 0 || t.bottom > innerHeight ? [...bad, "outside"] : bad; })()`);
         assert.deepEqual(covered, [], `pop-up after ${id} at ${percent}% in ${size}${refuse ? ', failed copy' : ''}`);
       }

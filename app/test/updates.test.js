@@ -26,6 +26,25 @@ test('an update is announced only after it was downloaded', () => {
   assert.deepEqual(quits, [[true, true]]);
 });
 
+test('looking for updates by hand gives an answer, and only then a failed download is reported', async () => {
+  const updater = new EventEmitter();
+  let answer, checks = 0, failed = 0;
+  updater.checkForUpdates = () => { checks++; return answer(); };
+  answer = async () => { throw new Error('offline'); };
+  const updates = startUpdates(updater, () => {}, () => failed++);
+  assert.deepEqual(await Promise.all([updates.checkNow(), updates.checkNow()]), ['failed', 'failed']);
+  assert.equal(checks, 1); // The check at the start was still running, so all share it
+  answer = async () => null;
+  assert.equal(await updates.checkNow(), 'newest');
+  answer = async () => ({ isUpdateAvailable: true, downloadPromise: Promise.reject(new Error('offline')) });
+  assert.equal(await updates.checkNow(), 'downloading');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(failed, 1);
+  updater.emit('update-downloaded', { version: '1.2.0' });
+  assert.equal(await updates.checkNow(), 'ready');
+  assert.equal(checks, 3);
+});
+
 test('release notes become plain text', () => {
   assert.equal(toPlainText('<h2>New</h2><ul><li>One</li><li>A &amp; B &lt;b&gt;</li></ul>'), 'New\n- One\n- A & B <b>');
   assert.equal(toPlainText(null), '');

@@ -5,6 +5,7 @@ const { start } = require('./app');
 const config = require('./config');
 
 start({
+  version: app.getVersion(),
   clientId: config.GITHUB_CLIENT_ID,
   appSlug: config.GITHUB_APP_SLUG,
   // no-store: raw answers hold more than the app shows, so they must not land in the disk cache

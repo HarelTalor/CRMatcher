@@ -46,7 +46,7 @@ Each command first copies this folder to `.crmatcher-build\app` in your user fol
    npm run release
    ```
 
-5. Open the repository's **Releases** page, check the draft and click **Publish release**. Installed apps find it when they open, or within four hours.
+5. Open the repository's **Releases** page, check the draft and click **Publish release**. Installed apps find it when they open, or within half an hour. People can also click **Check for updates** at the bottom of the app. GitHub can take a few minutes to show a new release to the apps.
 
 `latest.yml`, the `.exe` and the `.blockmap` must all stay in the release. The updater needs them.
 
@@ -56,6 +56,9 @@ Each command first copies this folder to `.crmatcher-build\app` in your user fol
 - **Signed update lists** (`updateManifestPublicKey`) exist only in the test versions of electron-builder 27. Version 26, which this app uses, does not have them.
 - **If the repository becomes private, updates stop**, because the app downloads them without a login.
 - **What it reads**: your name, username and picture (`/user`), the projects the GitHub App is installed on, their open pull requests, and the reviews of those. Raw answers are never saved. If this changes, change the box on the sign-in screen too.
+- **The installer** shows a setup window: welcome, folder and space needed, desktop shortcut, progress, open the app. It installs for the current Windows user only and never asks for an administrator. `resources/installer.nsh` holds the parts that electron-builder does not have. Updates run it without a window and keep the folder and the shortcuts.
+- **The app always gets its own folder**, because updating and uninstalling delete everything in it. If someone picks a folder with other files, the installer makes a `CRMatcher` folder inside it.
+- **Uninstalling** removes the app and its shortcuts. The sign-in and settings in `%APPDATA%\CRMatcher` stay.
 - **Sign-in** is kept in `%APPDATA%\CRMatcher\sign-in.bin`, encrypted by Windows for that user. Signing out deletes it. To also cancel it on GitHub, use **Settings > Applications > Authorized GitHub Apps**.
 
 ## Files
@@ -68,4 +71,5 @@ Each command first copies this folder to `.crmatcher-build\app` in your user fol
 - `src/zoom.js`: the zoom steps and the remembered zoom
 - `src/preload.js`: the only bridge between the page and the rest
 - `src/ui/`: the page
+- `resources/`: the icon, the release note and the installer pages
 - `tools/work.mjs`: the commands above

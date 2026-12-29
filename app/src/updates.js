@@ -1,6 +1,6 @@
 'use strict';
 
-const CHECK_EVERY = 4 * 60 * 60 * 1000;
+const CHECK_EVERY = 30 * 60 * 1000;
 
 // Release notes arrive as text from latest.yml, or as HTML from the GitHub release page
 function toPlainText(notes) {
@@ -16,26 +16,53 @@ function toPlainText(notes) {
 }
 
 // updater: autoUpdater of electron-updater. onReady is called when an update is downloaded.
-function startUpdates(updater, onReady) {
+// onFailed is called when a download fails that started after someone asked for a check.
+function startUpdates(updater, onReady, onFailed = () => {}) {
   let ready = null; // { version, notes }
+  let checking = null;
+  let asked = false; // Someone clicked the button. Other failures stay quiet.
 
   updater.autoDownload = true;
   updater.autoInstallOnAppQuit = true;
   updater.allowDowngrade = false;
   updater.on('update-downloaded', info => {
+    asked = false;
     ready = { version: String(info.version), notes: toPlainText(info.releaseNotes) };
     onReady(ready);
   });
   // Being offline is normal. The next check tries again.
   updater.on('error', error => console.error('Update check failed:', error?.message));
 
-  const check = () => Promise.resolve(updater.checkForUpdates()).catch(() => {});
+  // Answers 'newest', 'downloading', 'ready' or 'failed'. Calls during a check share its answer.
+  function check() {
+    if (ready) return Promise.resolve('ready');
+    checking ||= (async () => {
+      try {
+        const found = await updater.checkForUpdates();
+        if (!found?.isUpdateAvailable) return 'newest';
+        found.downloadPromise?.catch(() => {
+          if (asked) onFailed();
+          asked = false;
+        });
+        return ready ? 'ready' : 'downloading';
+      } catch {
+        return 'failed';
+      }
+    })().finally(() => { checking = null; });
+    return checking;
+  }
   check();
   const timer = setInterval(check, CHECK_EVERY);
   timer.unref?.();
 
   return {
     getReady: () => ready,
+    async checkNow() {
+      asked = true;
+      const answer = await check();
+      if (answer !== 'downloading') asked = false;
+      return answer;
+    },
     restart() {
       if (ready) updater.quitAndInstall(true, true); // Install quietly, then open the app again
     },

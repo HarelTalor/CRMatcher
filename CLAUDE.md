@@ -30,6 +30,8 @@ The project began as a Next.js app (still on `origin/test`), then became an offl
 
 **Taken reviews.** "Take review" is saved on this computer only, because access is read-only. GitHub wins: a claim is hidden once the person appears on GitHub or two other reviewers fill the boxes.
 
+**Updates and installer.** `src/updates.js` checks at the start, every 30 minutes and on request. Only a requested check reports a failure. `resources/installer.nsh` adds our pages to electron-builder's setup window. Test it only with a separate app ID and name, never over someone's installed CRMatcher.
+
 **Storage.** In the app's data folder: `sign-in.bin` (encrypted tokens) and `zoom.json`. In `localStorage`: `crmatcher_project_v1`, `crmatcher_claims_v1`, and `crmatcher_theme_v1` only while the chosen mode differs from the computer's.
 
 ## Rules

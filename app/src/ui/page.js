@@ -408,7 +408,29 @@ function showUpdate(update) {
   $('update-title').textContent = `Version ${update.version} is ready`;
   $('update-notes').textContent = update.notes;
   $('update').hidden = false;
+  if ($('update-status').textContent) showUpdateStatus('ready');
 }
+
+const UPDATE_STATUS = {
+  checking: 'Checking…',
+  newest: 'You have the newest version.',
+  downloading: 'Downloading the new version…',
+  ready: 'The new version is ready.',
+  failed: "Couldn't check for updates. Try again later.",
+  'download-failed': "Couldn't download the new version. Try again later.",
+};
+
+// Only shown after someone clicked the button. Checks that run by themselves stay quiet.
+function showUpdateStatus(status) {
+  $('update-status').textContent = UPDATE_STATUS[status];
+  $('check-updates').disabled = status === 'checking' || status === 'downloading';
+}
+
+$('check-updates').addEventListener('click', async () => {
+  showUpdateStatus('checking');
+  const answer = await github.checkForUpdates().catch(() => 'failed');
+  if ($('update-status').textContent === UPDATE_STATUS.checking) showUpdateStatus(answer);
+});
 
 // Shows the real zoom, which only main.js changes
 let zoom = 100;
@@ -459,7 +481,7 @@ function placeToast(toast) {
   const fits = () => {
     const box = toast.getBoundingClientRect();
     return box.top >= 0 && box.bottom <= innerHeight
-      && [...document.querySelectorAll('#code, #code-panel .actions > *, .zoom')].every(item => {
+      && [...document.querySelectorAll('#code, #code-panel .actions > *, .zoom, .version')].every(item => {
         const other = item.getBoundingClientRect();
         return box.top >= other.bottom || box.bottom <= other.top || box.left >= other.right || box.right <= other.left;
       });
@@ -538,6 +560,7 @@ github.onSignedIn(({ saved }) => {
 github.onSignInFailed(message => openConnect(message));
 github.onSignedOut(message => openConnect(message));
 github.onUpdateReady(showUpdate);
+github.onUpdateFailed(() => showUpdateStatus('download-failed'));
 github.onZoom(showZoom);
 
 // Coming back from GitHub: look for new projects, or look again if the last check is over a minute old
@@ -551,6 +574,8 @@ window.addEventListener('focus', () => {
 });
 
 github.getState().then(state => {
+  $('version-text').textContent = `Version ${state.version}`;
+  $('check-updates').hidden = !state.canUpdate;
   zoomSteps = state.zoomSteps;
   showZoom(state.zoom);
   $('install-link').href = state.installUrl;

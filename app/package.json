@@ -1,7 +1,7 @@
 {
   "name": "crmatcher",
   "productName": "CRMatcher",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "description": "Shows who is reviewing each open pull request of a GitHub project",
   "author": "HarelTalor",
@@ -25,7 +25,15 @@
     "directories": { "output": "dist", "buildResources": "resources" },
     "files": ["src/**/*", "package.json"],
     "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "resources/icon.png" },
-    "nsis": { "oneClick": true, "perMachine": false, "artifactName": "CRMatcher-Setup-${version}.${ext}" },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerLanguages": ["en_US"],
+      "include": "resources/installer.nsh",
+      "artifactName": "CRMatcher-Setup-${version}.${ext}"
+    },
     "publish": [{ "provider": "github", "owner": "HarelTalor", "repo": "CRMatcher", "releaseType": "draft" }],
     "releaseInfo": { "releaseNotesFile": "release-notes.md" },
     "electronFuses": {

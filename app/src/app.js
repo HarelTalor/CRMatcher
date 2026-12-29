@@ -17,7 +17,7 @@ const POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; font-sr
   + "img-src https://avatars.githubusercontent.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 // Everything that touches the outside world comes in from main.js, so the tests can pass in fakes
-function start({ clientId, appSlug, fetch, openExternal, copyText, safeStorage, getUpdater }) {
+function start({ version, clientId, appSlug, fetch, openExternal, copyText, safeStorage, getUpdater }) {
   // Two running copies would use up each other's refresh token
   if (!app.requestSingleInstanceLock()) return app.quit();
 
@@ -90,6 +90,8 @@ function start({ clientId, appSlug, fetch, openExternal, copyText, safeStorage, 
       signedIn: github.isSignedIn(),
       installUrl,
       update: updates?.getReady() || null,
+      version,
+      canUpdate: !!updates,
       zoom: zoom.get(),
       zoomSteps: STEPS,
     }));
@@ -115,6 +117,7 @@ function start({ clientId, appSlug, fetch, openExternal, copyText, safeStorage, 
     answer('get-pulls', project => github.getPulls(project));
     answer('get-reviews', (project, number) => github.getReviews(project, number));
     answer('set-zoom', percent => setZoom(percent));
+    answer('check-for-updates', () => updates?.checkNow());
     answer('restart-to-update', () => updates?.restart());
   }
 
@@ -169,7 +172,7 @@ function start({ clientId, appSlug, fetch, openExternal, copyText, safeStorage, 
     addCalls();
     openWindow();
     const updater = getUpdater();
-    if (updater) updates = startUpdates(updater, ready => send('update-ready', ready));
+    if (updater) updates = startUpdates(updater, ready => send('update-ready', ready), () => send('update-failed'));
     return win;
   });
 }
